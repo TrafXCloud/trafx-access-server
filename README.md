@@ -450,3 +450,23 @@ amd64 / arm64 / arm/v7.
 
 Free to use, provided as is, no warranty. The source code is not public; this repository holds the install
 scripts and documentation only.
+
+
+❤️ Support TrafX Access Server
+
+TrafX Access Server is an open-source project developed to make secure connectivity and access management easier.
+
+If you find this project useful and would like to support its continued development, you can make a voluntary crypto donation.
+
+Your support helps us maintain the project, improve existing features, and develop new capabilities.
+
+Crypto Donations
+
+Cryptocurrency	Network	Wallet Address
+USDT	TRC20	TMqSDBmotKjVrx3sdPYHswF98pd2mzwP4Q
+USDT	BEP20	0x42A49E14dc723f7C6ba9EC007F1B78683F5C91E6
+
+
+Every contribution, regardless of size, is appreciated.
+
+Thank you for supporting open-source development!
