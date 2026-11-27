@@ -495,8 +495,7 @@ amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.5.0` 
 ## شرایط استفاده
 
 استفاده رایگان است، بدون هیچ تضمینی («as is»). سورس برنامه عمومی نیست؛ این مخزن فقط اسکریپت‌های نصب و
-راهنماست. بخش OpenConnect بر پایه‌ی ocserv (GPLv2، بدون تغییر) و کار
-[mraghili1985](https://github.com/mraghili1985) است.
+راهنماست. بخش OpenConnect بر پایه‌ی ocserv (GPLv2، بدون تغییر) است.
 
 پشتیبانی و پنل TrafX Radius: [trafx.cloud](https://trafx.cloud) · [t.me/trafxcloud](https://t.me/trafxcloud)
 
