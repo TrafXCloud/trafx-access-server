@@ -75,7 +75,11 @@
 
 - اگر در پنل سرویس کاربرها به NAS خاص محدود است، این NAS را هم به سرویس اضافه کنید، وگرنه کاربر رد می‌شود.
 - اگر پنل برای «قطع کاربر» پورت می‌خواهد، **3799** بدهید.
-- یک secret ساده برای ساختن (روی لینوکس یا مک): `openssl rand -hex 16`
+- برای ساختن یک secret تصادفی، این دستور را روی لینوکس یا مک بزنید:
+
+```bash
+openssl rand -hex 16
+```
 
 <a id="mikrotik"></a>
 
@@ -121,18 +125,35 @@
 
 همین. بعد از چند دقیقه (دانلود ایمیج) SOCKS5 روی پورت 1080 آماده است. برو به [قدم ۳](#step3).
 
-متغیرهای اختیاری (قبل از `/tool fetch` بزنید):
+**متغیرهای اختیاری:** این‌ها را قبل از دو خط آخر نصب (fetch و import) بزنید.
 
-| متغیر | کارش | مثال |
-|---|---|---|
-| `tsTunnel` | ترافیک کاربرها از این routing table (تونل) بیرون برود؛ اگر نگذارید، مستقیم بیرون می‌رود | `:global tsTunnel "to-uk"` |
-| `tsPort` | پورت پراکسی (پیش‌فرض 1080) | `:global tsPort "8443"` |
-| `tsPublicIP` | اگر آی‌پی عمومی خودکار درست تشخیص داده نشد | `:global tsPublicIP "198.51.100.20"` |
-| `tsDisk` | دیسکی که ایمیج روی آن ذخیره شود (خودکار انتخاب می‌شود) | `:global tsDisk "disk1"` |
-| `tsHttp` / `tsHttps` | HTTP / HTTPS پراکسی ([پایین‌تر](#http)) | `:global tsHttp "yes"` |
-| `tsOcserv` و بقیه‌ی `tsOc...` | OpenConnect ([پایین‌تر](#ocserv)) | `:global tsOcserv "yes"` |
+| متغیر | کارش |
+|---|---|
+| `tsTunnel` | ترافیک کاربرها از این routing table (تونل) بیرون برود؛ اگر نگذارید، مستقیم بیرون می‌رود |
+| `tsPort` | پورت پراکسی (پیش‌فرض 1080) |
+| `tsPublicIP` | اگر آی‌پی عمومی خودکار درست تشخیص داده نشد |
+| `tsDisk` | دیسکی که ایمیج روی آن ذخیره شود (خودکار انتخاب می‌شود) |
+| `tsHttp` و `tsHttps` | HTTP و HTTPS پراکسی ([پایین‌تر](#http)) |
+| `tsOcserv` و بقیه‌ی متغیرهای `tsOc` | OpenConnect ([پایین‌تر](#ocserv)) |
 
-اسم routing tableهای روتر را با `/routing table print` ببینید.
+مثال برای هر کدام (فقط آن‌هایی را که لازم دارید بزنید):
+
+```
+:global tsTunnel "to-uk"
+:global tsPort "8443"
+:global tsPublicIP "198.51.100.20"
+:global tsDisk "disk1"
+:global tsHttp "yes"
+:global tsOcserv "yes"
+```
+
+<a id="rt-list"></a>
+
+اسم routing tableهای روتر را با این دستور ببینید:
+
+```
+/routing table print
+```
 
 اسکریپت یک bridge جدا (`br-trafx-socks`، شبکه‌ی `172.31.250.0/24`) می‌سازد و با شبکه‌های دیگر روتر تداخل ندارد.
 همه‌ی چیزهایی که می‌سازد توضیح (comment) `trafx-socks` دارند. بعد از نصب، متغیرها از حافظه‌ی روتر پاک می‌شوند.
@@ -141,15 +162,15 @@
 
 ### HTTP و HTTPS پراکسی
 
-قبل از `/tool fetch` اضافه کنید:
+این دو خط را قبل از دو خط آخر نصب (fetch و import) اضافه کنید:
 
 ```
 :global tsHttp "yes"
 :global tsHttps "yes"
 ```
 
-- `tsHttp`: HTTP پراکسی روی همان پورت 1080، با همان کاربرها.
-- `tsHttps`: HTTPS پراکسی؛ از گواهی Let's Encrypt بخش OpenConnect استفاده می‌کند، پس `tsOcserv`، `tsOcHost` و
+- متغیر `tsHttp`: HTTP پراکسی روی همان پورت 1080، با همان کاربرها.
+- متغیر `tsHttps`: HTTPS پراکسی؛ از گواهی Let's Encrypt بخش OpenConnect استفاده می‌کند، پس `tsOcserv`، `tsOcHost` و
   `tsOcEmail` (پایین) هم لازم است. کلاینت باید با **دامنه** وصل شود، نه آی‌پی.
 - HTTP و HTTPS پراکسی UDP ندارند: تماس تلگرام فقط با SOCKS5 کار می‌کند (خود تلگرام HTTP پراکسی را قبول نمی‌کند).
 - Chrome و Edge پراکسی HTTPS را فقط با فایل PAC قبول می‌کنند؛ Firefox و curl مستقیم.
@@ -175,20 +196,34 @@
 - **پورت:** پیش‌فرض 443 (`tsOcPort` برای عوض کردن). اگر سرویسی از خود روتر (مثل `www-ssl`، `reverse-proxy`،
   SSTP) یا قانون NAT دیگری این پورت را گرفته باشد، اسکریپت قبل از هر تغییری متوقف می‌شود و می‌گوید چه کنید.
 - **گواهی (`tsOcHost` و `tsOcEmail`):** گواهی Let's Encrypt که خودکار تمدید می‌شود. رکورد A دامنه باید به IP روتر
-  اشاره کند و پورت 80 روتر آزاد باشد. اگر وب‌سرویس روتر روی 80 است، جابه‌جایش کنید:
-  `/ip service set www port=8080`. بدون این دو، گواهی self-signed است و کاربر هشدار امنیتی می‌بیند.
+  اشاره کند و پورت 80 روتر آزاد باشد. بدون این دو، گواهی self-signed است و کاربر هشدار امنیتی می‌بیند.
+  اگر وب‌سرویس روتر روی پورت 80 است، با این دستور آن را به 8080 ببرید:
+
+  ```
+  /ip service set www port=8080
+  ```
+
 - **لوکیشن‌ها (`tsOcLocations`، اختیاری):** به شکل `خروجی=اسم`، جداشده با `;` (حداکثر ۱۰). «خروجی» یا اسم یک
   **routing table** است یا اسم یک **اینترفیس تونل نقطه‌به‌نقطه** (WireGuard، GRE، IPIP، ...) که اسکریپت برایش
   جدول و route می‌سازد. ترتیب منو همان ترتیب لیست است. کاربر در AnyConnect از منوی **Group** لوکیشن را انتخاب
   می‌کند (بعد از اتصال اول، لوکیشن‌ها در لیست اتصال‌های اپ هم اضافه می‌شوند)؛ پرچم کشور خودکار اضافه می‌شود.
-  `tsOcProfile "no"`: فقط منوی Group، بدون اضافه شدن به لیست اپ.
-- **`tsOcDefaultName`:** اسم ورودی بدون لوکیشن (خروج از `tsTunnel` یا مستقیم). `"none"` یعنی این ورودی نباشد و
-  اولین لوکیشن پیش‌فرض شود.
+  اگر می‌خواهید لوکیشن‌ها فقط در منوی Group باشند و به لیست اپ اضافه نشوند، این را هم بزنید:
+
+  ```
+  :global tsOcProfile "no"
+  ```
+
+- **`tsOcDefaultName`:** اسم ورودی بدون لوکیشن (خروج از `tsTunnel` یا مستقیم). اگر نمی‌خواهید این ورودی باشد
+  و اولین لوکیشن پیش‌فرض شود، مقدار none بدهید:
+
+  ```
+  :global tsOcDefaultName "none"
+  ```
 
 ### نصب دوباره، آپدیت، حذف
 
-**نصب دوباره** (مثلاً برای اضافه کردن لوکیشن یا روشن کردن HTTP): فقط متغیرهای جدید را بزنید و دو خط
-`/tool fetch` و `/import` نصب را تکرار کنید. پنل، secret، تونل، دامنه و لوکیشن‌های قبلی از تنظیمات روتر برداشته
+**نصب دوباره** (مثلاً برای اضافه کردن لوکیشن یا روشن کردن HTTP): فقط متغیرهای جدید را بزنید و دو خط آخر نصب
+(fetch و import) را تکرار کنید. پنل، secret، تونل، دامنه و لوکیشن‌های قبلی از تنظیمات روتر برداشته
 می‌شوند. مثلاً فقط برای روشن کردن HTTP:
 
 ```
@@ -217,11 +252,18 @@
 /log print where message~"trafx"
 ```
 
-باید این خط‌ها دیده شود:
+باید این خط‌ها در لاگ دیده شود:
 
-- `accounting-on acknowledged by panel` → ارتباط با پنل درست است.
-- `trafx-socks started` → پراکسی بالا آمده.
-- با OpenConnect: `ocserv started` و (با دامنه) `certificate ok`.
+```
+accounting-on acknowledged by panel
+trafx-socks started
+ocserv started
+certificate ok
+```
+
+- خط اول یعنی ارتباط با پنل درست است.
+- خط دوم یعنی پراکسی بالا آمده.
+- دو خط آخر فقط با OpenConnect دیده می‌شوند (خط `certificate ok` فقط وقتی دامنه داده باشید).
 
 <a id="linux"></a>
 
@@ -244,7 +286,13 @@ curl -fsSLO https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/mai
 curl -fsSL -o .env https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/linux/env.example
 ```
 
-**۳. تنظیم `.env`:** با `nano .env` باز کنید. حداقل این سه خط را پر کنید:
+**۳. تنظیم فایل `.env`:** فایل را با این دستور باز کنید:
+
+```bash
+nano .env
+```
+
+حداقل این سه خط را با مقدارهای خودتان پر کنید:
 
 ```ini
 RADIUS_SERVER=203.0.113.10
@@ -252,10 +300,28 @@ RADIUS_SECRET=Xk29fhQe8LmvP0wz3Tn7
 NAS_IP=198.51.100.20
 ```
 
-- **فقط SOCKS (بدون OpenConnect و دامنه):** `OCSERV_ENABLED=1` را به `OCSERV_ENABLED=0` تغییر دهید.
-- **با OpenConnect:** `OCSERV_HOST=oc.example.com` و `ACME_EMAIL=you@example.com` را با دامنه و ایمیل خودتان پر کنید.
-- **HTTP / HTTPS پراکسی:** `#` اول خط‌های `HTTP_ENABLED=1` و `HTTPS_ENABLED=1` را بردارید (HTTPS به OpenConnect و دامنه نیاز دارد).
-- توضیح بقیه‌ی گزینه‌ها داخل همان فایل است.
+**فقط SOCKS (بدون OpenConnect و دامنه):** خط OCSERV_ENABLED را این‌طور کنید:
+
+```ini
+OCSERV_ENABLED=0
+```
+
+**با OpenConnect:** این دو خط را با دامنه و ایمیل خودتان پر کنید:
+
+```ini
+OCSERV_HOST=oc.example.com
+ACME_EMAIL=you@example.com
+```
+
+**HTTP و HTTPS پراکسی:** علامت # را از اول این دو خط بردارید تا این‌طور شوند (HTTPS به OpenConnect و دامنه
+نیاز دارد):
+
+```ini
+HTTP_ENABLED=1
+HTTPS_ENABLED=1
+```
+
+توضیح بقیه‌ی گزینه‌ها داخل همان فایل است.
 
 ذخیره در nano: `Ctrl+O` و Enter، خروج: `Ctrl+X`.
 
@@ -279,7 +345,10 @@ ufw allow 80/tcp
 ufw allow from 203.0.113.10 to any port 3799 proto udp
 ```
 
-(1080 پراکسی، 443 OpenConnect، 80 فقط برای گرفتن گواهی، 3799 فقط از آی‌پی پنل برای قطع کاربر و تغییر سرعت.)
+- پورت 1080: پراکسی
+- پورت 443: OpenConnect
+- پورت 80: فقط برای گرفتن گواهی
+- پورت 3799: فقط از آی‌پی پنل، برای قطع کاربر و تغییر سرعت
 
 **آپدیت:**
 
@@ -287,8 +356,18 @@ ufw allow from 203.0.113.10 to any port 3799 proto udp
 cd /opt/trafx && docker compose pull && docker compose up -d
 ```
 
-**لوکیشن جدا برای OpenConnect:** فیلد چهارم `OCSERV_LOCATIONS` اسم اینترفیس تونلی است که روی سرور ساخته‌اید،
-مثلاً `uk:UK:10.21.0.0/16:wg-uk`، یا برای تونل لایه‌ی ۲ `fi:Finland:10.21.0.0/16:l2tp-fi@172.31.98.2`.
+**لوکیشن جدا برای OpenConnect:** در فایل `.env` خط OCSERV_LOCATIONS را پر کنید. فیلد چهارم هر لوکیشن اسم
+اینترفیس تونلی است که روی سرور ساخته‌اید. مثال با دو تونل WireGuard:
+
+```ini
+OCSERV_LOCATIONS=uk:UK:10.21.0.0/16:wg-uk;de:Germany:10.22.0.0/16:wg-de
+```
+
+برای تونل لایه‌ی ۲ (L2TP-ether، EoIP، VXLAN) بعد از اسم اینترفیس، علامت @ و آدرس طرف مقابل را بنویسید:
+
+```ini
+OCSERV_LOCATIONS=fi:Finland:10.21.0.0/16:l2tp-fi@172.31.98.2
+```
 
 <a id="step3"></a>
 
@@ -325,15 +404,35 @@ curl -x socks5h://ali:1234abcd@198.51.100.20:1080 https://ifconfig.me
 ### ویندوز، مک، اندروید و آیفون (HTTP پراکسی)
 
 نیاز به `tsHttp "yes"` یا `HTTP_ENABLED=1` دارد. در تنظیمات پراکسی دستگاه (Wi-Fi → Proxy → Manual) سرور
-`198.51.100.20` و پورت `1080` را بدهید؛ نام کاربری و رمز را دستگاه یا مرورگر می‌پرسد. نشانی کامل برای برنامه‌هایی
-که خودشان پراکسی می‌گیرند: `http://ali:1234abcd@198.51.100.20:1080` (با HTTPS:
-`https://ali:1234abcd@oc.example.com:1080`).
+`198.51.100.20` و پورت `1080` را بدهید؛ نام کاربری و رمز را دستگاه یا مرورگر می‌پرسد.
+
+برای برنامه‌هایی که خودشان پراکسی می‌گیرند، نشانی کامل این است:
+
+```
+http://ali:1234abcd@198.51.100.20:1080
+```
+
+و با HTTPS:
+
+```
+https://ali:1234abcd@oc.example.com:1080
+```
 
 ### AnyConnect / OpenConnect (VPN کامل)
 
-اپ **Cisco Secure Client (AnyConnect)** یا **OpenConnect** را نصب کنید، اتصال جدید بسازید و آدرس را
-`oc.example.com` بدهید (اگر پورت را عوض کرده‌اید: `oc.example.com:4443`). نام کاربری و رمز همان پنل است. اگر
-لوکیشن تعریف کرده‌اید، از منوی **Group** انتخاب کنید.
+اپ **Cisco Secure Client (AnyConnect)** یا **OpenConnect** را نصب کنید، اتصال جدید بسازید و این آدرس را بدهید:
+
+```
+oc.example.com
+```
+
+اگر پورت را عوض کرده‌اید، پورت را هم بعد از دونقطه بنویسید:
+
+```
+oc.example.com:4443
+```
+
+نام کاربری و رمز همان پنل است. اگر لوکیشن تعریف کرده‌اید، از منوی **Group** انتخاب کنید.
 
 <a id="compat"></a>
 
@@ -364,13 +463,22 @@ TrafX Access Server برای پنل شما یک **NAS (کلاینت RADIUS) مع
 | کاربر رد می‌شود ولی رمز درست است | سرویس کاربر به NAS محدود است و این NAS در آن نیست؛ یا حجم/زمان کاربر تمام شده. پیام رد در لاگ (`auth: rejected`) آمده است. |
 | `install and enable the container package first` | پکیج container نصب نیست ([آماده کردن روتر](#router-prep)). |
 | کانتینر ساخته نمی‌شود یا خطای device-mode | `device-mode` را فعال و دکمه‌ی reset یا قطع برق را انجام نداده‌اید. |
-| `routing table ... not found` | اسم `tsTunnel` اشتباه است؛ با `/routing table print` اسم درست را ببینید. |
+| `routing table ... not found` | اسم `tsTunnel` اشتباه است؛ اسم درست را با [دستور لیست routing tableها](#rt-list) ببینید. |
 | گواهی گرفته نمی‌شود | رکورد A دامنه به آی‌پی سرور نیست، Cloudflare Proxy روشن است، یا پورت 80 بسته یا گرفته شده است. |
 | قطع کاربر از پنل کار نمی‌کند | پورت 3799 UDP از آی‌پی پنل به سرور باز نیست، یا پنل از آی‌پی دیگری درخواست می‌فرستد. |
 | تلگرام وصل است ولی تماس برقرار نمی‌شود | از SOCKS5 استفاده کنید (نه HTTP) و پورت 1080 **UDP** هم باز باشد. |
 
-اگر حل نشد، خروجی لاگ (`/log print where message~"trafx"` یا `docker compose logs --tail 100`) را در
-[تلگرام](https://t.me/trafxcloud) بفرستید.
+اگر حل نشد، خروجی لاگ را در [تلگرام](https://t.me/trafxcloud) بفرستید. روی میکروتیک:
+
+```
+/log print where message~"trafx"
+```
+
+روی لینوکس:
+
+```bash
+docker compose logs --tail 100
+```
 
 <a id="images"></a>
 
@@ -451,8 +559,7 @@ amd64 / arm64 / arm/v7.
 Free to use, provided as is, no warranty. The source code is not public; this repository holds the install
 scripts and documentation only.
 
-
-❤️ Support TrafX Access Server
+### ❤️ Support TrafX Access Server
 
 TrafX Access Server is an open-source project developed to make secure connectivity and access management easier.
 
@@ -460,15 +567,12 @@ If you find this project useful and would like to support its continued developm
 
 Your support helps us maintain the project, improve existing features, and develop new capabilities.
 
-Crypto Donations
+#### Crypto Donations
 
-Cryptocurrency	Network	Wallet Address
-
-USDT	TRC20	TMqSDBmotKjVrx3sdPYHswF98pd2mzwP4Q
-
-USDT	BEP20	0x42A49E14dc723f7C6ba9EC007F1B78683F5C91E6
-
-
+| Cryptocurrency | Network | Wallet Address |
+|---|---|---|
+| USDT | TRC20 | `TMqSDBmotKjVrx3sdPYHswF98pd2mzwP4Q` |
+| USDT | BEP20 | `0x42A49E14dc723f7C6ba9EC007F1B78683F5C91E6` |
 
 Every contribution, regardless of size, is appreciated.
 
