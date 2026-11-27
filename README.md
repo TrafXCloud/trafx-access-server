@@ -21,6 +21,7 @@
 - [سازگاری با پنل‌ها](#compat)
 - [مشکلات رایج](#troubleshooting)
 - [ایمیج‌ها و شرایط استفاده](#images)
+- [حمایت مالی](#donate)
 
 <a id="features"></a>
 
@@ -499,6 +500,29 @@ amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.5.0` 
 
 پشتیبانی و پنل TrafX Radius: [trafx.cloud](https://trafx.cloud) · [t.me/trafxcloud](https://t.me/trafxcloud)
 
+<a id="donate"></a>
+
+## ❤️ حمایت مالی
+
+TrafX Access Server رایگان است و برای ساده‌تر کردن اتصال امن و مدیریت دسترسی ساخته شده است.
+
+اگر این پروژه برایتان مفید بوده و دوست دارید از ادامه‌ی توسعه‌ی آن حمایت کنید، می‌توانید به‌صورت داوطلبانه
+کمک مالی (رمزارز) بفرستید. حمایت شما به نگهداری پروژه، بهتر شدن امکانات فعلی و ساخت امکانات جدید کمک می‌کند.
+
+تتر (USDT) روی شبکه‌ی TRC20:
+
+```
+TMqSDBmotKjVrx3sdPYHswF98pd2mzwP4Q
+```
+
+تتر (USDT) روی شبکه‌ی BEP20:
+
+```
+0x42A49E14dc723f7C6ba9EC007F1B78683F5C91E6
+```
+
+هر مبلغی، کم یا زیاد، با قدردانی پذیرفته می‌شود. از حمایت شما ممنونیم!
+
 ---
 
 <a id="english"></a>
@@ -561,7 +585,7 @@ scripts and documentation only.
 
 ### ❤️ Support TrafX Access Server
 
-TrafX Access Server is an open-source project developed to make secure connectivity and access management easier.
+TrafX Access Server is a free project developed to make secure connectivity and access management easier.
 
 If you find this project useful and would like to support its continued development, you can make a voluntary crypto donation.
 
@@ -576,4 +600,4 @@ Your support helps us maintain the project, improve existing features, and devel
 
 Every contribution, regardless of size, is appreciated.
 
-Thank you for supporting open-source development!
+Thank you for supporting TrafX Access Server!
