@@ -19,8 +19,8 @@
 #   :global tsOcserv "yes"
 #   :global tsOcHost "oc.example.com"   (DNS A record -> this router; Cloudflare proxy off)
 #   :global tsOcEmail "you@example.com" (Let's Encrypt; with tsOcHost, needs TCP 80 free)
-#   :global tsOcPort "443"              (optional, default 443)
-#   :global tsOcPool "10.20.0.0/16"     (optional, user addresses)
+#   :global tsOcPort "443"              (optional, default 443; a re-install keeps the current one)
+#   :global tsOcPool "10.20.0.0/16"     (optional, user addresses; a re-install keeps the current one)
 #   :global tsOcLocations "to-uk=UK;to-de=Germany"  (optional: exit=name per location; the exit is a
 #                                       routing table, or a point-to-point tunnel interface (WireGuard,
 #                                       GRE, IPIP, ...) for which a table is made; any name;
@@ -31,6 +31,8 @@
 #                                       to the app's connection list; default "yes")
 #   :global tsOcMode "host"             (optional: no Group menu, each location only by its own host
 #                                       name, set with the trafx tool; default "group")
+#   :global tsOcSpeed "yes"             (optional: each user gets the panel's speed, fair use too; a
+#                                       speed change ends the user's session once; default: keep, else off)
 #   :global tsImageFile "disk1/trafx-socks-ocserv-amd64.tar"  (optional: image tar on the router instead of the registry)
 #   /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/install.rsc" dst-path=trafx-socks-install.rsc
 #   /import trafx-socks-install.rsc
@@ -56,6 +58,7 @@
 :global tsOcProfile
 :global tsImageFile
 :global tsOcMode
+:global tsOcSpeed
 
 :put "TrafX Access Server by TrafX Cloud | https://trafx.cloud | https://t.me/trafxcloud"
 :local ctName "trafx-socks"
@@ -131,8 +134,12 @@
 :local oc false
 :if ([:typeof $tsOcserv] = "str" and ($tsOcserv = "yes" or $tsOcserv = "1" or $tsOcserv = "true")) do={ :set oc true }
 :local ocPort "443"
-:if ([:typeof $tsOcPort] = "str" and [:len $tsOcPort] > 0) do={ :set ocPort $tsOcPort }
 :local ocPool "10.20.0.0/16"
+# A re-install keeps the port and pool in use unless told otherwise: a new
+# default pool could land on routes the router already uses.
+:foreach e in=[/container envs find where list=$envList and key="OCSERV_PORT"] do={ :set ocPort [/container envs get $e value] }
+:foreach e in=[/container envs find where list=$envList and key="OCSERV_POOL"] do={ :set ocPool [/container envs get $e value] }
+:if ([:typeof $tsOcPort] = "str" and [:len $tsOcPort] > 0) do={ :set ocPort $tsOcPort }
 :if ([:typeof $tsOcPool] = "str" and [:len $tsOcPool] > 0) do={ :set ocPool $tsOcPool }
 :local ocHost ""
 :if ([:typeof $tsOcHost] = "str") do={ :set ocHost $tsOcHost }
@@ -258,6 +265,13 @@
 :local ocMode ""
 :if ([:typeof $tsOcMode] = "str") do={ :set ocMode $tsOcMode }
 :if ([:len $ocMode] > 0 and $ocMode != "group" and $ocMode != "host") do={ :error "tsOcMode: group or host" }
+# Speed limit: "" = keep what is set, "1" on, "0" off.
+:local ocSpeed ""
+:if ([:typeof $tsOcSpeed] = "str") do={
+  :if ($tsOcSpeed = "yes" or $tsOcSpeed = "1" or $tsOcSpeed = "true" or $tsOcSpeed = "on") do={ :set ocSpeed "1" }
+  :if ($tsOcSpeed = "no" or $tsOcSpeed = "0" or $tsOcSpeed = "false" or $tsOcSpeed = "off") do={ :set ocSpeed "0" }
+  :if ([:len $ocSpeed] = 0) do={ :error "tsOcSpeed: yes or no" }
+}
 :if ($n > 0 and !$oc) do={ :error "tsOcLocations needs :global tsOcserv \"yes\"" }
 :if ($oc and [:len $ocHost] > 0 and [:len $ocEmail] = 0) do={ :error "tsOcHost needs tsOcEmail for the Let's Encrypt certificate" }
 
@@ -403,10 +417,11 @@
 
 # ---- settings for the program ----
 # Host names per location (OCSERV_VHOST_*, set by the trafx tool or by hand)
-# and the location mode are kept, with ocserv; tsOcMode sets the mode.
+# the location mode and the speed limit are kept, with ocserv; tsOcMode and
+# tsOcSpeed change them.
 :local vhKeys [:toarray ""]
 :local vhVals [:toarray ""]
-:foreach e in=[/container envs find where list=$envList and key~"^OCSERV_(VHOST_|LOCATION_MODE)"] do={
+:foreach e in=[/container envs find where list=$envList and key~"^OCSERV_(VHOST_|LOCATION_MODE|SPEED_LIMIT)"] do={
   :set vhKeys ($vhKeys, [/container envs get $e key])
   :set vhVals ($vhVals, [/container envs get $e value])
 }
@@ -446,11 +461,13 @@
     /container envs add list=$envList key=TRAFX_OC_LOCATIONS value=$locSpec
   }
   :if ([:len $vhKeys] > 0) do={ :for k from=0 to=([:len $vhKeys] - 1) do={
-    :if (($vhKeys->$k) != "OCSERV_LOCATION_MODE" or [:len $ocMode] = 0) do={
-      /container envs add list=$envList key=($vhKeys->$k) value=($vhVals->$k)
+    :local vk ($vhKeys->$k)
+    :if (($vk != "OCSERV_LOCATION_MODE" or [:len $ocMode] = 0) and ($vk != "OCSERV_SPEED_LIMIT" or [:len $ocSpeed] = 0)) do={
+      /container envs add list=$envList key=$vk value=($vhVals->$k)
     }
   } }
   :if ($ocMode = "host") do={ /container envs add list=$envList key=OCSERV_LOCATION_MODE value="host" }
+  :if ($ocSpeed = "1") do={ /container envs add list=$envList key=OCSERV_SPEED_LIMIT value="1" }
   # /data keeps the certificate and the acme.sh account across updates
   # (Let's Encrypt allows 5 identical certificates a week).
   :if ([:len [/container mounts find where list=$mountList]] = 0) do={
@@ -495,7 +512,7 @@
 }
 
 # The secret is in the container settings now; drop the globals.
-/system script environment remove [find where name~"^ts(Panel|Secret|License|Tunnel|PublicIP|Disk|Port|Http|Https|Ocserv|OcHost|OcEmail|OcPort|OcPool|OcLocations|OcDefaultName|OcProfile|OcMode|ImageFile)\$"]
+/system script environment remove [find where name~"^ts(Panel|Secret|License|Tunnel|PublicIP|Disk|Port|Http|Https|Ocserv|OcHost|OcEmail|OcPort|OcPool|OcLocations|OcDefaultName|OcProfile|OcMode|OcSpeed|ImageFile)\$"]
 
 :if ($running) do={
   :put ("trafx-socks: running. SOCKS5 " . $publicIP . ":" . $port . " (TCP+UDP). Log: /log print where message~\"trafx\"")

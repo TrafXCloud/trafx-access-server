@@ -121,6 +121,8 @@
     :put "\$trafx oc apply                           (OpenConnect with a self-signed certificate)"
     :put "\$trafx oc mode group|host                 (group: locations in the AnyConnect Group menu, host name optional;"
     :put "                                          host: no menu, each location only by its own host name)"
+    :put "\$trafx oc speed on|off                    (on: each user gets the panel's speed, fair use too; when the panel"
+    :put "                                          changes a user's speed, that user is disconnected once)"
     :put "\$trafx location add <exit> <name> [host]  (exit = routing table or tunnel interface; host e.g. de-oc.example.com)"
     :put "\$trafx location del <id>"
     :put "\$trafx location host <id> <host|none>    (users who connect to the host get this location directly)"
@@ -129,7 +131,7 @@
     :put "\$trafx http on|off    \$trafx https on|off (HTTP / HTTPS proxy on the SOCKS5 port)"
     :put "\$trafx update [image]                     (latest image, or the given one, e.g. ...:0.5.0-ocserv; settings kept)"
     :put "\$trafx uninstall [apply]                  (without apply only lists)"
-    :put "location add/del/host, http and https restart the program: connected users reconnect in a few seconds"
+    :put "location add/del/host, oc mode/speed, http and https restart the program: connected users reconnect in a few seconds"
     :return ""
   }
 
@@ -303,6 +305,7 @@
     :if ([:len $ocHost] > 0) do={ :set hn $ocHost }
     :put ("OpenConnect: " . $hn . ":" . [$envGet "OCSERV_PORT"] . "  certificate: " . $cert)
     :if ($hostMode) do={ :put "locations: by host name only (no Group menu)  (\$trafx oc mode group)" } else={ :put "locations: Group menu, host names optional  (\$trafx oc mode host)" }
+    :if ([$envGet "OCSERV_SPEED_LIMIT"] = "1") do={ :put "speed limit: on, panel's speed per user  (\$trafx oc speed off)" } else={ :put "speed limit: off  (\$trafx oc speed on)" }
     :local dn [$envGet "OCSERV_DEFAULT_NAME"]
     :if ([:len $dn] = 0) do={ :set dn "Default" }
     :if ($nLoc = 0) do={ :set dn "(all users)" }
@@ -562,6 +565,21 @@
       } else={
         [$envSet "OCSERV_LOCATION_MODE" ""]
         :put "mode group: locations in the Group menu; locations with a host name are also reached directly by it"
+      }
+      [$restart]
+      :return ""
+    }
+    :if ($sub = "speed") do={
+      :if ($a3 != "on" && $a3 != "off") do={ :error "usage: \$trafx oc speed on|off" }
+      :if (!$oc) do={ :error "OpenConnect is off: \$trafx oc apply <host> <email> [group|host]" }
+      :local cur ([$envGet "OCSERV_SPEED_LIMIT"] = "1")
+      :if (($a3 = "on") = $cur) do={ :put ("speed limit is already " . $a3); :return "" }
+      :if ($a3 = "on") do={
+        [$envSet "OCSERV_SPEED_LIMIT" "1"]
+        :put "speed limit on: each user gets the panel's speed (Mikrotik-Rate-Limit); a speed change disconnects the user once"
+      } else={
+        [$envSet "OCSERV_SPEED_LIMIT" ""]
+        :put "speed limit off: OpenConnect users have no speed limit"
       }
       [$restart]
       :return ""

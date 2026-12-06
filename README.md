@@ -386,12 +386,18 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | برگشت به خروج مستقیم | `:global trafx; $trafx exit none` |
 | HTTP پراکسی روی همان پورت 1080 | `:global trafx; $trafx http on` |
 | HTTPS پراکسی (دامنه و OpenConnect لازم است) | `:global trafx; $trafx https on` |
+| محدودیت سرعت پنل برای کاربرهای OpenConnect (مصرف منصفانه هم) | `:global trafx; $trafx oc speed on` |
+| برداشتن محدودیت سرعت OpenConnect | `:global trafx; $trafx oc speed off` |
 | آپدیت برنامه به آخرین نسخه (تنظیمات می‌ماند) | `:global trafx; $trafx update` |
 | آپدیت خود ابزار | دو خط اول [۲-۳](#mt-tool) را دوباره بزنید |
 | لیست چیزهایی که حذف می‌شود (چیزی تغییر نمی‌کند) | `:global trafx; $trafx uninstall` |
 | حذف کامل | `:global trafx; $trafx uninstall apply` |
 | همه‌ی دستورها | `:global trafx; $trafx help` |
 
+- **محدودیت سرعت OpenConnect** (نسخه‌ی 0.6.0 به بعد، پیش‌فرض خاموش): بعد از `$trafx oc speed on` هر کاربر
+  همان سرعتی را می‌گیرد که پنل برایش تعریف کرده، و مصرف منصفانه هم کار می‌کند. وقتی پنل سرعت یک کاربر را
+  عوض کند (مثلاً بعد از رسیدن به سقف مصرف منصفانه)، آن کاربر **یک بار قطع می‌شود** و با اتصال دوباره سرعت جدید
+  را می‌گیرد؛ مثل همان کاری که پنل برای IKEv2 می‌کند. بقیه‌ی کاربرها قطع نمی‌شوند.
 - `$trafx list` اگر مشکلی ببیند، `WARNING` می‌دهد و دستور رفع آن را هم می‌نویسد.
 - ابزار فقط چیزهایی را تغییر می‌دهد که خودش ساخته است (توضیح `trafx-socks`). تونل‌ها، جدول‌ها و قانون‌های
   دیگر شما دست نمی‌خورند.
@@ -673,8 +679,8 @@ docker compose logs --tail 100
 | `ghcr.io/trafxcloud/trafx-access-server:latest` | SOCKS5 + HTTP/HTTPS (حدود ۵ مگ) |
 | `ghcr.io/trafxcloud/trafx-access-server:ocserv` | همان + OpenConnect (ocserv) |
 
-amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.5.0` و `0.5.0-ocserv`). ساب‌دامین برای هر لوکیشن و حالت
-`host` از نسخه‌ی 0.6.0 به بعد است.
+amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.6.0` و `0.6.0-ocserv`). ساب‌دامین برای هر لوکیشن، حالت
+`host` و محدودیت سرعت OpenConnect از نسخه‌ی 0.6.0 به بعد است.
 
 ## شرایط استفاده
 
@@ -750,6 +756,8 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
    `install` without `apply` is a checklist that changes nothing. A location's exit is a routing table or a
    tunnel interface; the optional host name sends users straight to that location (image 0.6.0+).
    `$trafx oc mode host` drops the Group menu so each location is reached only by its own host name.
+   `$trafx oc speed on` gives OpenConnect users the panel's speed, fair use included (image 0.6.0+; off by
+   default; a speed change by the panel disconnects that user once, the reconnect gets the new speed).
    `$trafx help` lists every command (exit, http/https, update, uninstall).
 3. **Linux:**
 
