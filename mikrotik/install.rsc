@@ -140,6 +140,9 @@
 :foreach e in=[/container envs find where list=$envList and key="OCSERV_PORT"] do={ :set ocPort [/container envs get $e value] }
 :foreach e in=[/container envs find where list=$envList and key="OCSERV_POOL"] do={ :set ocPool [/container envs get $e value] }
 :if ([:typeof $tsOcPort] = "str" and [:len $tsOcPort] > 0) do={ :set ocPort $tsOcPort }
+# Destinations that skip the tunnels (address list, set by the trafx tool), kept.
+:local direct ""
+:foreach e in=[/container envs find where list=$envList and key="TRAFX_DIRECT"] do={ :set direct [/container envs get $e value] }
 :if ([:typeof $tsOcPool] = "str" and [:len $tsOcPool] > 0) do={ :set ocPool $tsOcPool }
 :local ocHost ""
 :if ([:typeof $tsOcHost] = "str") do={ :set ocHost $tsOcHost }
@@ -415,6 +418,13 @@
   } }
 }
 
+# The trafx tool's "direct" address list skips the tunnels.
+:if ([:len $direct] > 0) do={
+  :foreach m in=[/ip firewall mangle find where action="mark-routing" and comment~"^trafx-socks"] do={
+    /ip firewall mangle set $m dst-address-list=("!" . $direct)
+  }
+}
+
 # ---- settings for the program ----
 # Host names per location (OCSERV_VHOST_*, set by the trafx tool or by hand)
 # the location mode and the speed limit are kept, with ocserv; tsOcMode and
@@ -434,6 +444,8 @@
 /container envs add list=$envList key=RADIUS_SOURCE_IP value=$inIP
 /container envs add list=$envList key=BIND_IP value=$outIP
 /container envs add list=$envList key=UDP_ADVERTISE_IP value=$publicIP
+# Kept for re-installs and the trafx tool (the program does not read it).
+:if ([:len $direct] > 0) do={ /container envs add list=$envList key=TRAFX_DIRECT value=$direct }
 :if ([:len $tunnel] > 0) do={
   /container envs add list=$envList key=DNS value="1.1.1.1:53,8.8.8.8:53"
 }

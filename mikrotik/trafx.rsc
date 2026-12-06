@@ -127,6 +127,7 @@
     :put "\$trafx location del <id>"
     :put "\$trafx location host <id> <host|none>    (users who connect to the host get this location directly)"
     :put "\$trafx location default <name|none>      (the entry without a location; none = first location is the default)"
+    :put "\$trafx direct <address-list|none>        (e.g. IR: Iranian sites skip the location tunnels and go direct)"
     :put "\$trafx exit <table|none>                  (where SOCKS5 users and the entry without a location go out)"
     :put "\$trafx http on|off    \$trafx https on|off (HTTP / HTTPS proxy on the SOCKS5 port)"
     :put "\$trafx update [image]                     (latest image, or the given one, e.g. ...:0.5.0-ocserv; settings kept)"
@@ -209,6 +210,18 @@
     :local r ""
     :foreach m in=[/ip firewall mangle find where action="mark-routing" src-address=$1 comment~"^trafx-socks"] do={ :set r [/ip firewall mangle get $m new-routing-mark] }
     :return $r
+  }
+  # destinations in address list $1 skip the tunnels: every exit / location
+  # rule of ours gets dst-address-list=!$1 ("" = all traffic to the tunnel)
+  :local applyDirect do={
+    :foreach m in=[/ip firewall mangle find where action="mark-routing" and comment~"^trafx-socks"] do={
+      :if ([:len [:tostr $1]] > 0) do={
+        /ip firewall mangle set $m dst-address-list=("!" . $1)
+      } else={
+        /ip firewall mangle unset $m dst-address-list
+      }
+    }
+    :return ""
   }
   # stop and start the container, waiting for each step; envs are read at start
   :local restart do={
@@ -295,6 +308,12 @@
       :set ex ($t . "  " . $u)
     }
     :put ("exit: " . $ex)
+    :local dl [$envGet "TRAFX_DIRECT"]
+    :if ([:len $dl] > 0) do={
+      :local dn [:len [/ip firewall address-list find where list=$dl]]
+      :put ("direct: destinations in address list " . $dl . " (" . $dn . " entries) skip the tunnels  (\$trafx direct none)")
+      :if ($dn = 0) do={ :put ("  WARNING: address list " . $dl . " is empty: everything goes to the tunnels") }
+    } else={ :put "direct: off, all traffic of a location goes out its tunnel  (\$trafx direct <address-list>)" }
     :if (!$oc) do={ :put "OpenConnect: off  (\$trafx oc apply <host> <email>)"; :return "" }
     :local cert "self-signed"
     :if ([:len $acmeMail] > 0) do={
@@ -391,6 +410,7 @@
       /ip route add dst-address=$vp gateway=$inIP comment=$ocMark
       /ip firewall nat add chain=srcnat action=masquerade src-address=$vp comment=$ocMark
       /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$vp dst-address-type=!local comment=$ocMark
+      [$applyDirect [$envGet "TRAFX_DIRECT"]]
       /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$vp comment=$ocMark
       [$saveLocs gids=($lGid, $g) names=($lName, $vn) pools=($lPool, $vp) exits=($lExit, $vx)]
       :if ([:len [$envGet "OCSERV_DEFAULT_NAME"]] = 0) do={ [$envSet "OCSERV_DEFAULT_NAME" "Default"] }
@@ -472,6 +492,26 @@
     :error "usage: \$trafx location add|del|host|default ...   (\$trafx help)"
   }
 
+  # ---- direct: destinations that skip the tunnels (e.g. Iranian sites) ----
+  :if ($cmd = "direct") do={
+    :if (!$installed) do={ :error "trafx-socks is not installed" }
+    :if ([:len $sub] = 0) do={ :error "usage: \$trafx direct <address-list|none>   (/ip firewall address-list print count-only where list=IR)" }
+    :local dl $sub
+    :if ($dl = "none") do={ :set dl "" }
+    :if ([:len $dl] > 0) do={
+      :local dn [:len [/ip firewall address-list find where list=$dl]]
+      :if ($dn = 0) do={ :error ("address list " . $dl . " not found or empty (/ip firewall address-list print count-only where list=" . $dl . ")") }
+      [$envSet "TRAFX_DIRECT" $dl]
+      [$applyDirect $dl]
+      :put ("direct: destinations in address list " . $dl . " (" . $dn . " entries) now go out the router's own internet, not the tunnels")
+    } else={
+      [$envSet "TRAFX_DIRECT" ""]
+      [$applyDirect ""]
+      :put "direct: off, all traffic of a location goes out its tunnel"
+    }
+    :return ""
+  }
+
   # ---- exit (tunnel of SOCKS5 users and of the entry without a location) ----
   :if ($cmd = "exit") do={
     :if (!$installed) do={ :error "trafx-socks is not installed" }
@@ -484,6 +524,7 @@
     :if ([:len $vt] > 0) do={
       /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$outIP dst-address-type=!local comment=$mark
       :if ($oc) do={ /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$ocPool dst-address-type=!local comment=$ocMark }
+      [$applyDirect [$envGet "TRAFX_DIRECT"]]
     }
     # with a tunnel the program asks public DNS (the router's DNS may answer with local addresses)
     :local dnsWant ""

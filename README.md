@@ -388,6 +388,8 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | HTTPS پراکسی (دامنه و OpenConnect لازم است) | `:global trafx; $trafx https on` |
 | محدودیت سرعت پنل برای کاربرهای OpenConnect (مصرف منصفانه هم) | `:global trafx; $trafx oc speed on` |
 | برداشتن محدودیت سرعت OpenConnect | `:global trafx; $trafx oc speed off` |
+| سایت‌های ایرانی مستقیم بروند، نه از تونل لوکیشن (لیست آدرس IR باید روی روتر باشد) | `:global trafx; $trafx direct IR` |
+| برداشتن این قانون (همه‌ی ترافیک لوکیشن از تونل) | `:global trafx; $trafx direct none` |
 | آپدیت برنامه به آخرین نسخه (تنظیمات می‌ماند) | `:global trafx; $trafx update` |
 | آپدیت خود ابزار | دو خط اول [۲-۳](#mt-tool) را دوباره بزنید |
 | لیست چیزهایی که حذف می‌شود (چیزی تغییر نمی‌کند) | `:global trafx; $trafx uninstall` |
@@ -758,6 +760,8 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
    `$trafx oc mode host` drops the Group menu so each location is reached only by its own host name.
    `$trafx oc speed on` gives OpenConnect users the panel's speed, fair use included (image 0.6.0+; off by
    default; a speed change by the panel disconnects that user once, the reconnect gets the new speed).
+   `$trafx direct IR` sends destinations in the router's address list IR out its own internet instead of the
+   location tunnels (`$trafx direct none` to undo).
    `$trafx help` lists every command (exit, http/https, update, uninstall).
 3. **Linux:**
 
