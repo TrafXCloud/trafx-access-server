@@ -15,7 +15,8 @@
 - [این سرور چه می‌دهد](#features)
 - [قبل از شروع: چه چیزهایی لازم است](#requirements)
 - [قدم ۱: تعریف NAS در پنل](#step1)
-- [قدم ۲ (الف): نصب روی میکروتیک](#mikrotik) ([روش ساده: ابزار trafx](#trafx-tool))
+- [قدم ۲ (الف): نصب روی میکروتیک، قدم به قدم](#mikrotik)
+  - [OpenConnect](#ocserv) · [لوکیشن‌ها](#locations) · [ساب‌دامین هر لوکیشن](#subdomains) · [کارهای دیگر](#mt-more)
 - [قدم ۲ (ب): نصب روی سرور لینوکس](#linux)
 - [قدم ۳: تست و اتصال کاربر](#step3)
 - [سازگاری با پنل‌ها](#compat)
@@ -84,225 +85,360 @@ openssl rand -hex 16
 
 <a id="mikrotik"></a>
 
-## قدم ۲ (الف): نصب روی میکروتیک
+## قدم ۲ (الف): نصب روی میکروتیک، قدم به قدم
+
+این بخش برای کسی نوشته شده که تا حالا با ترمینال میکروتیک کار نکرده است. قدم‌ها را به ترتیب و یکی‌یکی انجام
+دهید. هر جا نوشته «خروجی باید این باشد»، قبل از رفتن به قدم بعد آن را با خروجی خودتان مقایسه کنید.
+
+**خلاصه‌ی کار:** ابزار `trafx` را یک بار روی روتر بارگذاری می‌کنید. بعد هر کاری (نصب، OpenConnect، اضافه و
+حذف لوکیشن) فقط یک خط دستور است.
+
+<a id="mt-terminal"></a>
+
+### ۲-۱. باز کردن ترمینال میکروتیک
+
+1. برنامه‌ی **Winbox** را از [mikrotik.com/download](https://mikrotik.com/download) بگیرید و با نام کاربری
+   مدیر روتر وصل شوید.
+2. در منوی سمت چپ روی **New Terminal** بزنید. یک پنجره‌ی سیاه باز می‌شود که آخر آن چیزی شبیه این است:
+
+   ```
+   [admin@MikroTik] >
+   ```
+
+3. **هر خط دستور را جدا کپی کنید**، در ترمینال با کلیک راست و **Paste** (یا `Ctrl+V`) بگذارید و **Enter** را
+   بزنید. صبر کنید تا دوباره `[admin@MikroTik] >` بیاید، بعد خط بعدی را بزنید.
+
+> اگر SSH بلد هستید، با SSH هم می‌شود. دستورها همین‌ها هستند.
 
 <a id="router-prep"></a>
 
-### آماده کردن روتر (یک بار)
+### ۲-۲. چک کردن روتر (یک بار)
 
-**۱. پکیج container:** از [mikrotik.com/download](https://mikrotik.com/download) فایل *Extra packages* هم‌نسخه‌ی
-روتر را بگیرید، `container-*.npk` را در Winbox به بخش **Files** بکشید و روتر را ریبوت کنید. بعد بررسی کنید:
+**نسخه و حافظه.** این را بزنید:
 
 ```
-/system package print where name=container
+/system resource print
 ```
 
-**۲. اجازه‌ی container در device-mode:**
+در خروجی این سه خط را نگاه کنید:
+
+| خط | باید این باشد |
+|---|---|
+| `version` | با **7** شروع شود (مثلاً `7.24.6`). نسخه‌ی 6 کانتینر ندارد؛ اول RouterOS را به 7 ارتقا دهید. |
+| `total-memory` | حداقل **512MiB**. 1GiB بهتر است. |
+| `architecture-name` | یکی از `x86_64` (CHR و سرور مجازی)، `arm64` یا `arm`. روی `mipsbe`، `mmips` و `smips` کانتینر کار نمی‌کند. |
+
+**بکاپ.** قبل از هر تغییر یک بکاپ بگیرید. اگر چیزی خراب شد، این فایل همه‌ی تنظیمات قبلی را دارد:
+
+```
+/export file=before-trafx
+```
+
+<a id="mt-tool"></a>
+
+### ۲-۳. بارگذاری ابزار trafx
+
+این سه خط را یکی‌یکی بزنید:
+
+```
+/tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/trafx.rsc" dst-path=trafx.rsc
+```
+
+```
+/import file-name=trafx.rsc
+```
+
+```
+/system scheduler add name=trafx-load start-time=startup on-event="/import file-name=trafx.rsc"
+```
+
+**خروجی باید این باشد:**
+
+```
+trafx loaded. In the terminal: :global trafx; $trafx help
+```
+
+- خط سوم باعث می‌شود ابزار بعد از هر ری‌استارت روتر خودش دوباره بارگذاری شود.
+- اگر خط اول خطا داد (`failure`)، DNS یا اینترنت خود روتر کار نمی‌کند. این را بزنید و ببینید جواب می‌دهد:
+
+  ```
+  /ping github.com count=3
+  ```
+
+> **مهم:** هر دستور ابزار باید با `:global trafx;` شروع شود، مثل همه‌ی مثال‌های پایین. بدون آن، `$trafx`
+> **بی‌صدا هیچ کاری نمی‌کند** و هیچ پیامی هم نمی‌دهد.
+
+<a id="mt-container"></a>
+
+### ۲-۴. روشن کردن کانتینر (یک بار)
+
+**پکیج container.** این را بزنید:
+
+```
+:global trafx; $trafx install
+```
+
+- اگر پکیج نصب نباشد، ابزار **دستور دقیق دانلود را برای روتر شما چاپ می‌کند**. همان دو خطی را که چاپ کرده
+  بزنید (`/tool fetch ...` و `/system reboot`). روتر ری‌استارت می‌شود. بعد دوباره با Winbox وصل شوید و ترمینال
+  را باز کنید.
+- اگر پکیج نصب باشد، یک چک‌لیست می‌بینید. برو سراغ خط بعد.
+
+**اجازه‌ی کانتینر (device-mode).** این را بزنید:
 
 ```
 /system device-mode update container=yes
 ```
 
-بعد از این دستور، روتر فیزیکی منتظر می‌ماند تا **دکمه‌ی reset را یک بار بزنید** یا **برق را قطع و وصل کنید** (حداکثر
-۵ دقیقه). روی CHR (سرور مجازی) کافی است از پنل سرور مجازی یک بار ری‌استارت سخت (power off / on) کنید.
+حالا روتر **۵ دقیقه** منتظر تأیید شما می‌ماند:
 
-**۳. DNS و اینترنت روتر** باید کار کند (ایمیج از `ghcr.io` دانلود می‌شود که از ایران باز است):
-
-```
-/ping ghcr.io count=3
-```
-
-<a id="trafx-tool"></a>
-
-### روش ساده: ابزار trafx
-
-ابزار یک بار دانلود می‌شود و بعد هر کار یک خط است. نصب، OpenConnect و اضافه و حذف لوکیشن بدون نصب دوباره انجام
-می‌شود:
-
-```
-/tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/trafx.rsc" dst-path=trafx.rsc
-/import file-name=trafx.rsc
-/system scheduler add name=trafx-load start-time=startup on-event="/import file-name=trafx.rsc"
-```
-
-> هر دستور ابزار در ترمینال باید با `:global trafx;` شروع شود. بدون آن، `$trafx` بی‌صدا هیچ کاری نمی‌کند.
-
-| کار | دستور |
+| نوع روتر | کاری که باید بکنید |
 |---|---|
-| چک‌لیست (هیچ چیزی تغییر نمی‌کند) | `:global trafx; $trafx install 203.0.113.10 Xk29fhQe8LmvP0wz3Tn7` |
-| نصب | `:global trafx; $trafx install apply 203.0.113.10 Xk29fhQe8LmvP0wz3Tn7` |
-| OpenConnect با گواهی Let's Encrypt | `:global trafx; $trafx oc apply oc.example.com you@example.com` |
-| اضافه کردن لوکیشن | `:global trafx; $trafx location add to-de Germany` |
-| لوکیشن با ساب‌دامین خودش | `:global trafx; $trafx location add to-de Germany de-oc.example.com` |
-| حذف لوکیشن | `:global trafx; $trafx location del de` |
-| خروجی SOCKS5 و ورودی بدون لوکیشن | `:global trafx; $trafx exit to-uk` |
-| وضعیت همه چیز | `:global trafx; $trafx list` |
-| همه‌ی دستورها | `:global trafx; $trafx help` |
+| روتر سخت‌افزاری (hAP، RB، CCR، ...) | دکمه‌ی **reset** را **یک بار کوتاه** بزنید، یا برق روتر را قطع و وصل کنید. **دکمه را نگه ندارید**؛ نگه داشتن طولانی تنظیمات روتر را پاک می‌کند. |
+| CHR (سرور مجازی) | از پنل شرکت سرور، VM را **کامل خاموش** کنید (Power off) و دوباره روشن کنید (Start). ری‌استارت معمولی کافی نیست. |
 
-- **خروجی لوکیشن** یا یک routing table است یا یک اینترفیس تونل (WireGuard، GRE، ...). ابزار برای هر لوکیشن یک pool
-  آزاد پیدا می‌کند.
-- **ساب‌دامین:** کاربری که با ساب‌دامین یک لوکیشن وصل شود، مستقیم به همان لوکیشن می‌رود. رکورد A ساب‌دامین باید
-  به IP روتر اشاره کند (در Cloudflare ابر خاکستری). ابزار این را قبل از هر تغییری چک می‌کند. همه‌ی ساب‌دامین‌ها
-  در همان یک گواهی Let's Encrypt هستند. ساب‌دامین به ایمیج 0.6.0 یا جدیدتر نیاز دارد.
-- **حالت لوکیشن‌ها:** `$trafx oc mode group` (پیش‌فرض): لوکیشن‌ها در منوی Group اپ هستند و ساب‌دامین اختیاری است.
-  `$trafx oc mode host`: منوی Group نیست و هر لوکیشن فقط با ساب‌دامین خودش وصل می‌شود.
-- اضافه و حذف لوکیشن، ساب‌دامین و تغییر حالت برنامه را ری‌استارت می‌کند: کاربرهای وصل چند ثانیه بعد دوباره وصل
-  می‌شوند.
-- اگر از قبل با روش پایین نصب کرده‌اید، ابزار همان نصب را می‌خواند و نصب دوباره لازم نیست.
-
-### نصب
-
-در **Terminal** میکروتیک (در Winbox: دکمه‌ی New Terminal) این‌ها را یکی‌یکی بزنید. فقط دو مقدار اول را با
-مقدار خودتان عوض کنید:
+بعد از بالا آمدن روتر، این را بزنید:
 
 ```
-:global tsPanel "203.0.113.10"
-:global tsSecret "Xk29fhQe8LmvP0wz3Tn7"
-/tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/install.rsc" dst-path=trafx-socks-install.rsc
-/import trafx-socks-install.rsc
+/system device-mode print
 ```
 
-همین. بعد از چند دقیقه (دانلود ایمیج) SOCKS5 روی پورت 1080 آماده است. برو به [قدم ۳](#step3).
+**خروجی باید این خط را داشته باشد:**
 
-**متغیرهای اختیاری:** این‌ها را قبل از دو خط آخر نصب (fetch و import) بزنید.
+```
+container: yes
+```
 
-| متغیر | کارش |
+<a id="mt-install"></a>
+
+### ۲-۵. نصب (SOCKS5)
+
+اول [قدم ۱](#step1) (تعریف NAS در پنل) را انجام داده باشید. آی‌پی پنل و secret را لازم دارید.
+
+**چک‌لیست (هیچ چیزی تغییر نمی‌کند).** آی‌پی پنل و secret خودتان را به جای مثال بگذارید:
+
+```
+:global trafx; $trafx install 203.0.113.10 Xk29fhQe8LmvP0wz3Tn7
+```
+
+هر خط یکی از این سه را دارد:
+
+| کلمه | معنی |
 |---|---|
-| `tsTunnel` | ترافیک کاربرها از این routing table (تونل) بیرون برود؛ اگر نگذارید، مستقیم بیرون می‌رود |
-| `tsPort` | پورت پراکسی (پیش‌فرض 1080) |
-| `tsPublicIP` | اگر آی‌پی عمومی خودکار درست تشخیص داده نشد |
-| `tsDisk` | دیسکی که ایمیج روی آن ذخیره شود (خودکار انتخاب می‌شود) |
-| `tsHttp` و `tsHttps` | HTTP و HTTPS پراکسی ([پایین‌تر](#http)) |
-| `tsOcserv` و بقیه‌ی متغیرهای `tsOc` | OpenConnect ([پایین‌تر](#ocserv)) |
+| `OK` | درست است. |
+| `ADD` | موقع نصب ساخته می‌شود. |
+| `WARN` | مشکلی هست که **اول باید درست شود**. توضیح و راه حل در همان خط آمده است. |
 
-مثال برای هر کدام (فقط آن‌هایی را که لازم دارید بزنید):
+**نصب.** اگر هیچ `WARN` نبود، همان دستور را با کلمه‌ی `apply` بزنید:
 
 ```
-:global tsTunnel "to-uk"
-:global tsPort "8443"
-:global tsPublicIP "198.51.100.20"
-:global tsDisk "disk1"
-:global tsHttp "yes"
-:global tsOcserv "yes"
+:global trafx; $trafx install apply 203.0.113.10 Xk29fhQe8LmvP0wz3Tn7
 ```
 
-<a id="rt-list"></a>
-
-اسم routing tableهای روتر را با این دستور ببینید:
+دانلود برنامه ۲ تا ۵ دقیقه طول می‌کشد. در این مدت ترمینال را نبندید. **خروجی آخر باید این باشد:**
 
 ```
-/routing table print
+trafx-socks: running. SOCKS5 198.51.100.20:1080 (TCP+UDP). Log: /log print where message~"trafx"
 ```
 
-اسکریپت یک bridge جدا (`br-trafx-socks`، شبکه‌ی `172.31.250.0/24`) می‌سازد و با شبکه‌های دیگر روتر تداخل ندارد.
-همه‌ی چیزهایی که می‌سازد توضیح (comment) `trafx-socks` دارند. بعد از نصب، متغیرها از حافظه‌ی روتر پاک می‌شوند.
-
-<a id="http"></a>
-
-### HTTP و HTTPS پراکسی
-
-این دو خط را قبل از دو خط آخر نصب (fetch و import) اضافه کنید:
+**بررسی.** این را بزنید:
 
 ```
-:global tsHttp "yes"
-:global tsHttps "yes"
+:global trafx; $trafx list
 ```
 
-- متغیر `tsHttp`: HTTP پراکسی روی همان پورت 1080، با همان کاربرها.
-- متغیر `tsHttps`: HTTPS پراکسی؛ از گواهی Let's Encrypt بخش OpenConnect استفاده می‌کند، پس `tsOcserv`، `tsOcHost` و
-  `tsOcEmail` (پایین) هم لازم است. کلاینت باید با **دامنه** وصل شود، نه آی‌پی.
-- HTTP و HTTPS پراکسی UDP ندارند: تماس تلگرام فقط با SOCKS5 کار می‌کند (خود تلگرام HTTP پراکسی را قبول نمی‌کند).
-- Chrome و Edge پراکسی HTTPS را فقط با فایل PAC قبول می‌کنند؛ Firefox و curl مستقیم.
+باید `program: running` ببینید و جلوی `last panel answer` عبارت `accounting-on acknowledged by panel` آمده
+باشد. یعنی پنل سرور را شناخته است. اگر این خط نبود، [مشکلات رایج](#troubleshooting) را ببینید.
+
+**SOCKS5 آماده است.** برای تست برو به [قدم ۳](#step3). قدم‌های بعدی اختیاری هستند.
 
 <a id="ocserv"></a>
 
-### OpenConnect / AnyConnect (ocserv)
+### ۲-۶. OpenConnect / AnyConnect (اختیاری)
 
-همان NAS و همان secret پنل کافی است. مثال کامل: نصب SOCKS + OpenConnect با دامنه و دو لوکیشن خارج:
+VPN کامل برای گوشی و کامپیوتر، با همان کاربرهای پنل. لازم دارید:
+
+1. **یک دامنه یا ساب‌دامنه**، مثلاً `oc.example.com`. در DNS دامنه یک **رکورد A** بسازید که به آی‌پی عمومی
+   روتر اشاره کند. اگر از Cloudflare استفاده می‌کنید، **ابر نارنجی را خاموش کنید** (DNS only، ابر خاکستری).
+2. **پورت 443 و 80 روتر آزاد باشند.** این را بزنید:
+
+   ```
+   /ip service print where !disabled and (port=443 or port=80)
+   ```
+
+   اگر چیزی نشان داد، آن سرویس را به پورت دیگری ببرید. مثال برای `www` (صفحه‌ی وب روتر) و `www-ssl`:
+
+   ```
+   /ip service set www port=8080
+   ```
+
+   ```
+   /ip service set www-ssl port=8443
+   ```
+
+**روشن کردن.** دامنه و ایمیل خودتان را بگذارید. ایمیل فقط برای گواهی Let's Encrypt است:
+
+```
+:global trafx; $trafx oc apply oc.example.com you@example.com
+```
+
+- ابزار اول چک می‌کند دامنه واقعاً به آی‌پی روتر اشاره کند. اگر نکند، **هیچ چیزی تغییر نمی‌کند** و پیام خطا
+  دلیلش را می‌گوید.
+- دانلود و گرفتن گواهی چند دقیقه طول می‌کشد. بعد `$trafx list` را بزنید. جلوی `certificate` باید
+  `Let's Encrypt` و `certificate ok` ببینید.
+
+<a id="locations"></a>
+
+### ۲-۷. لوکیشن‌ها: خروج از کشورهای مختلف (اختیاری)
+
+هر **لوکیشن** یعنی کاربرهای OpenConnect از یک تونل خاص بیرون بروند، مثلاً تونل آلمان. کاربر در اپ از منوی
+**Group** کشور را انتخاب می‌کند.
+
+**پیش‌نیاز:** تونل را از قبل روی روتر ساخته باشید (GRE، WireGuard، L2TP، ...). ابزار تونل نمی‌سازد. خروجی هر
+لوکیشن یکی از این دو است:
+
+- **اسم یک routing table** که route پیش‌فرض آن به تونل می‌رود. اسم‌ها را با این دستور ببینید:
+
+  ```
+  /routing table print
+  ```
+
+- **اسم خود اینترفیس تونل** (برای تونل نقطه‌به‌نقطه مثل GRE یا WireGuard). ابزار جدول و route را خودش می‌سازد.
+  اسم اینترفیس‌ها را با این دستور ببینید:
+
+  ```
+  /interface print
+  ```
+
+**اضافه کردن.** اول خروجی، بعد اسمی که کاربر می‌بیند:
+
+```
+:global trafx; $trafx location add to-de Germany
+```
+
+```
+:global trafx; $trafx location add wg-uk "United Kingdom"
+```
+
+- اسمی که فاصله دارد را داخل `" "` بنویسید.
+- پرچم کشور خودکار کنار اسم می‌آید.
+- بعد از اضافه کردن، برنامه ری‌استارت می‌شود. کاربرهای وصل چند ثانیه قطع و دوباره وصل می‌شوند.
+
+**حذف.** شناسه‌ی لوکیشن (ستون اول در `$trafx list`):
+
+```
+:global trafx; $trafx location del de
+```
+
+**اسم ورودی بدون لوکیشن.** کاربری که کشور انتخاب نکند، از اینترنت خود روتر بیرون می‌رود. اسمش در منو پیش‌فرض
+`Default` است. مثلاً برای `Iran`:
+
+```
+:global trafx; $trafx location default Iran
+```
+
+اگر نمی‌خواهید چنین ورودی‌ای باشد و اولین لوکیشن پیش‌فرض شود، به جای اسم `none` بنویسید.
+
+<a id="subdomains"></a>
+
+### ۲-۸. ساب‌دامین جدا برای هر لوکیشن (اختیاری)
+
+هر لوکیشن می‌تواند آدرس خودش را داشته باشد، مثلاً `de.example.com`. کاربری که با این آدرس وصل شود، **بدون
+انتخاب از منو مستقیم به آلمان می‌رود**. برای مشتری‌هایی که از قبل آدرس هر کشور را دارند، همین کافی است.
+
+1. برای هر ساب‌دامین یک **رکورد A** به آی‌پی روتر بسازید (در Cloudflare ابر خاکستری).
+2. OpenConnect با دامنه و ایمیل روشن باشد ([۲-۶](#ocserv)).
+3. ساب‌دامین را به لوکیشن بدهید:
+
+   ```
+   :global trafx; $trafx location host de de.example.com
+   ```
+
+   یا موقع ساختن لوکیشن، آدرس را آخر خط بنویسید:
+
+   ```
+   :global trafx; $trafx location add to-de Germany de.example.com
+   ```
+
+- ابزار قبل از هر تغییری چک می‌کند ساب‌دامین به آی‌پی روتر اشاره کند. اگر نکند، چیزی عوض نمی‌شود.
+- همه‌ی آدرس‌ها در **یک گواهی Let's Encrypt** هستند و خودکار تمدید می‌شوند.
+- برداشتن ساب‌دامین: `$trafx location host de none`.
+- ساب‌دامین به برنامه‌ی **نسخه‌ی 0.6.0 یا جدیدتر** نیاز دارد. نسخه در خط `program` در خروجی `$trafx list`
+  آمده است. برای گرفتن آخرین نسخه: `$trafx update`.
+
+**دو حالت برای لوکیشن‌ها:**
+
+| حالت | دستور | کاربر چه می‌بیند |
+|---|---|---|
+| **group** (پیش‌فرض) | `:global trafx; $trafx oc mode group` | با دامنه‌ی اصلی منوی کشورها را می‌بیند. با ساب‌دامین هر کشور مستقیم به همان کشور می‌رود. |
+| **host** | `:global trafx; $trafx oc mode host` | منوی کشورها نیست. هر کشور فقط با ساب‌دامین خودش وصل می‌شود. دامنه‌ی اصلی همان ورودی بدون لوکیشن است. |
+
+در حالت `host` همه‌ی لوکیشن‌ها باید ساب‌دامین داشته باشند. ابزار تا وقتی این‌طور نباشد اجازه‌ی تغییر حالت را
+نمی‌دهد.
+
+<a id="mt-more"></a>
+
+### ۲-۹. کارهای دیگر
+
+| کار | دستور |
+|---|---|
+| وضعیت همه چیز (برنامه، پنل، گواهی، up یا DOWN بودن هر لوکیشن) | `:global trafx; $trafx list` |
+| ترافیک SOCKS5 و ورودی بدون لوکیشن از یک تونل بیرون برود | `:global trafx; $trafx exit to-uk` |
+| برگشت به خروج مستقیم | `:global trafx; $trafx exit none` |
+| HTTP پراکسی روی همان پورت 1080 | `:global trafx; $trafx http on` |
+| HTTPS پراکسی (دامنه و OpenConnect لازم است) | `:global trafx; $trafx https on` |
+| آپدیت برنامه به آخرین نسخه (تنظیمات می‌ماند) | `:global trafx; $trafx update` |
+| آپدیت خود ابزار | دو خط اول [۲-۳](#mt-tool) را دوباره بزنید |
+| لیست چیزهایی که حذف می‌شود (چیزی تغییر نمی‌کند) | `:global trafx; $trafx uninstall` |
+| حذف کامل | `:global trafx; $trafx uninstall apply` |
+| همه‌ی دستورها | `:global trafx; $trafx help` |
+
+- `$trafx list` اگر مشکلی ببیند، `WARNING` می‌دهد و دستور رفع آن را هم می‌نویسد.
+- ابزار فقط چیزهایی را تغییر می‌دهد که خودش ساخته است (توضیح `trafx-socks`). تونل‌ها، جدول‌ها و قانون‌های
+  دیگر شما دست نمی‌خورند.
+- حذف کامل، پوشه‌ی گواهی (`trafx-socks-data`) را نگه می‌دارد تا نصب دوباره گواهی جدید نخواهد.
+
+<a id="mt-old"></a>
+
+<details>
+<summary><b>روش قدیمی نصب (با متغیرهای <code>:global ts...</code>)</b>: برای کسانی که از قبل این‌طور نصب کرده‌اند</summary>
+
+ابزار `trafx` نصبی را که با این روش انجام شده می‌خواند و نصب دوباره لازم نیست. این روش هنوز کار می‌کند:
 
 ```
 :global tsPanel "203.0.113.10"
 :global tsSecret "Xk29fhQe8LmvP0wz3Tn7"
-:global tsOcserv "yes"
-:global tsOcHost "oc.example.com"
-:global tsOcEmail "you@example.com"
-:global tsOcLocations "to-uk=UK;to-de=Germany"
-:global tsOcDefaultName "Iran"
 /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/install.rsc" dst-path=trafx-socks-install.rsc
 /import trafx-socks-install.rsc
 ```
 
-- **پورت:** پیش‌فرض 443 (`tsOcPort` برای عوض کردن). اگر سرویسی از خود روتر (مثل `www-ssl`، `reverse-proxy`،
-  SSTP) یا قانون NAT دیگری این پورت را گرفته باشد، اسکریپت قبل از هر تغییری متوقف می‌شود و می‌گوید چه کنید.
-- **گواهی (`tsOcHost` و `tsOcEmail`):** گواهی Let's Encrypt که خودکار تمدید می‌شود. رکورد A دامنه باید به IP روتر
-  اشاره کند و پورت 80 روتر آزاد باشد. بدون این دو، گواهی self-signed است و کاربر هشدار امنیتی می‌بیند.
-  اگر وب‌سرویس روتر روی پورت 80 است، با این دستور آن را به 8080 ببرید:
+متغیرهای اختیاری را قبل از دو خط آخر بزنید:
 
-  ```
-  /ip service set www port=8080
-  ```
+| متغیر | کارش |
+|---|---|
+| `tsTunnel` | ترافیک کاربرها از این routing table بیرون برود |
+| `tsPort` | پورت پراکسی (پیش‌فرض 1080) |
+| `tsPublicIP` | اگر آی‌پی عمومی خودکار درست تشخیص داده نشد |
+| `tsDisk` | دیسکی که ایمیج روی آن ذخیره شود |
+| `tsHttp` و `tsHttps` | HTTP و HTTPS پراکسی (`"yes"`) |
+| `tsOcserv`، `tsOcHost`، `tsOcEmail`، `tsOcPort`، `tsOcPool` | OpenConnect |
+| `tsOcLocations` | لوکیشن‌ها به شکل `"to-uk=UK;to-de=Germany"` |
+| `tsOcDefaultName` | اسم ورودی بدون لوکیشن (`"none"` = بدون آن) |
+| `tsOcProfile` | `"no"` = لوکیشن‌ها به لیست اپ اضافه نشوند |
+| `tsOcMode` | `"host"` = حالت host |
 
-- **لوکیشن‌ها (`tsOcLocations`، اختیاری):** به شکل `خروجی=اسم`، جداشده با `;` (حداکثر ۱۰). «خروجی» یا اسم یک
-  **routing table** است یا اسم یک **اینترفیس تونل نقطه‌به‌نقطه** (WireGuard، GRE، IPIP، ...) که اسکریپت برایش
-  جدول و route می‌سازد. ترتیب منو همان ترتیب لیست است. کاربر در AnyConnect از منوی **Group** لوکیشن را انتخاب
-  می‌کند (بعد از اتصال اول، لوکیشن‌ها در لیست اتصال‌های اپ هم اضافه می‌شوند)؛ پرچم کشور خودکار اضافه می‌شود.
-  اگر می‌خواهید لوکیشن‌ها فقط در منوی Group باشند و به لیست اپ اضافه نشوند، این را هم بزنید:
-
-  ```
-  :global tsOcProfile "no"
-  ```
-
-- **`tsOcDefaultName`:** اسم ورودی بدون لوکیشن (خروج از `tsTunnel` یا مستقیم). اگر نمی‌خواهید این ورودی باشد
-  و اولین لوکیشن پیش‌فرض شود، مقدار none بدهید:
-
-  ```
-  :global tsOcDefaultName "none"
-  ```
-
-### نصب دوباره، آپدیت، حذف
-
-**نصب دوباره** (مثلاً برای اضافه کردن لوکیشن یا روشن کردن HTTP): فقط متغیرهای جدید را بزنید و دو خط آخر نصب
-(fetch و import) را تکرار کنید. پنل، secret، تونل، دامنه و لوکیشن‌های قبلی از تنظیمات روتر برداشته
-می‌شوند. مثلاً فقط برای روشن کردن HTTP:
-
-```
-:global tsHttp "yes"
-/tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/install.rsc" dst-path=trafx-socks-install.rsc
-/import trafx-socks-install.rsc
-```
-
-**آپدیت** به آخرین نسخه:
+آپدیت و حذف:
 
 ```
 /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/update.rsc" dst-path=trafx-socks-update.rsc
 /import trafx-socks-update.rsc
 ```
 
-**حذف کامل** (فقط چیزهایی که خودش ساخته پاک می‌شود؛ گواهی در پوشه‌ی `trafx-socks-data` روی دیسک می‌ماند):
-
 ```
 /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/uninstall.rsc" dst-path=trafx-socks-uninstall.rsc
 /import trafx-socks-uninstall.rsc
 ```
 
-### بررسی روی میکروتیک
-
-```
-/log print where message~"trafx"
-```
-
-باید این خط‌ها در لاگ دیده شود:
-
-```
-accounting-on acknowledged by panel
-trafx-socks started
-ocserv started
-certificate ok
-```
-
-- خط اول یعنی ارتباط با پنل درست است.
-- خط دوم یعنی پراکسی بالا آمده.
-- دو خط آخر فقط با OpenConnect دیده می‌شوند (خط `certificate ok` فقط وقتی دامنه داده باشید).
+</details>
 
 <a id="linux"></a>
 
@@ -471,7 +607,12 @@ oc.example.com
 oc.example.com:4443
 ```
 
-نام کاربری و رمز همان پنل است. اگر لوکیشن تعریف کرده‌اید، از منوی **Group** انتخاب کنید.
+نام کاربری و رمز همان پنل است.
+
+- اگر لوکیشن تعریف کرده‌اید، کشور را از منوی **Group** انتخاب کنید. بعد از اولین اتصال، اپ همه‌ی لوکیشن‌ها را با
+  پرچم به لیست اتصال‌هایش هم اضافه می‌کند.
+- اگر لوکیشن ساب‌دامین دارد ([۲-۸](#subdomains))، کاربر می‌تواند به جای دامنه‌ی اصلی همان ساب‌دامین را بدهد،
+  مثلاً `de.example.com`. آن وقت منو نمی‌بیند و مستقیم به همان کشور وصل می‌شود.
 
 <a id="compat"></a>
 
@@ -500,9 +641,13 @@ TrafX Access Server برای پنل شما یک **NAS (کلاینت RADIUS) مع
 |---|---|
 | در لاگ `accounting-on` جواب نمی‌گیرد | NAS در پنل با آی‌پی **عمومی** همین سرور ساخته نشده، secret دو طرف یکی نیست، یا فایروال بین سرور و پنل پورت 1812/1813 UDP را بسته است. |
 | کاربر رد می‌شود ولی رمز درست است | سرویس کاربر به NAS محدود است و این NAS در آن نیست؛ یا حجم/زمان کاربر تمام شده. پیام رد در لاگ (`auth: rejected`) آمده است. |
-| `install and enable the container package first` | پکیج container نصب نیست ([آماده کردن روتر](#router-prep)). |
-| کانتینر ساخته نمی‌شود یا خطای device-mode | `device-mode` را فعال و دکمه‌ی reset یا قطع برق را انجام نداده‌اید. |
-| `routing table ... not found` | اسم `tsTunnel` اشتباه است؛ اسم درست را با [دستور لیست routing tableها](#rt-list) ببینید. |
+| دستور `$trafx` هیچ خروجی‌ای ندارد | خط را با `:global trafx;` شروع نکرده‌اید، یا ابزار بارگذاری نشده است. [۲-۳](#mt-tool) را دوباره انجام دهید. |
+| `install and enable the container package first` یا پیام نصب پکیج container | پکیج container نصب نیست ([۲-۴](#mt-container)). |
+| کانتینر ساخته نمی‌شود یا خطای device-mode | تأیید device-mode (دکمه‌ی reset یا خاموش و روشن کردن کامل) انجام نشده است ([۲-۴](#mt-container)). |
+| `routing table ... not found` یا `is neither a routing table nor an interface` | اسم خروجی اشتباه است. اسم درست را با `/routing table print` یا `/interface print` ببینید. |
+| `uses port 443` یا `uses port 80` | یک سرویس روتر این پورت را گرفته است. آن را به پورت دیگری ببرید ([۲-۶](#ocserv)). |
+| `does not resolve` یا `points to ..., not to this router` | رکورد A دامنه یا ساب‌دامین هنوز به آی‌پی روتر نیست، یا ابر Cloudflare نارنجی است. چند دقیقه بعد از درست کردن DNS دوباره بزنید. |
+| لوکیشن در `$trafx list` حالت `DOWN` دارد | تونل آن کشور قطع است یا route پیش‌فرض جدول آن فعال نیست. کاربرهای آن لوکیشن اینترنت ندارند تا تونل وصل شود. |
 | گواهی گرفته نمی‌شود | رکورد A دامنه به آی‌پی سرور نیست، Cloudflare Proxy روشن است، یا پورت 80 بسته یا گرفته شده است. |
 | قطع کاربر از پنل کار نمی‌کند | پورت 3799 UDP از آی‌پی پنل به سرور باز نیست، یا پنل از آی‌پی دیگری درخواست می‌فرستد. |
 | تلگرام وصل است ولی تماس برقرار نمی‌شود | از SOCKS5 استفاده کنید (نه HTTP) و پورت 1080 **UDP** هم باز باشد. |
@@ -528,7 +673,8 @@ docker compose logs --tail 100
 | `ghcr.io/trafxcloud/trafx-access-server:latest` | SOCKS5 + HTTP/HTTPS (حدود ۵ مگ) |
 | `ghcr.io/trafxcloud/trafx-access-server:ocserv` | همان + OpenConnect (ocserv) |
 
-amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.5.0` و `0.5.0-ocserv`).
+amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.5.0` و `0.5.0-ocserv`). ساب‌دامین برای هر لوکیشن و حالت
+`host` از نسخه‌ی 0.6.0 به بعد است.
 
 ## شرایط استفاده
 
@@ -587,18 +733,24 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
 
 1. **Panel:** add a NAS with this server's public IP and a long random secret (type `other` in TrafX Radius,
    any generic type elsewhere). Give port 3799 if the panel asks for a disconnect port.
-2. **MikroTik** (RouterOS 7, `container` package installed, `/system device-mode update container=yes` confirmed):
+2. **MikroTik** (RouterOS 7, `container` package installed, `/system device-mode update container=yes` confirmed).
+   Load the `trafx` tool once, then every task is one line (start each line with `:global trafx;`):
 
    ```
-   :global tsPanel "203.0.113.10"
-   :global tsSecret "LONG_RANDOM_SECRET"
-   /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/install.rsc" dst-path=trafx-socks-install.rsc
-   /import trafx-socks-install.rsc
+   /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/trafx.rsc" dst-path=trafx.rsc
+   /import file-name=trafx.rsc
+   /system scheduler add name=trafx-load start-time=startup on-event="/import file-name=trafx.rsc"
+   :global trafx; $trafx install 203.0.113.10 LONG_RANDOM_SECRET
+   :global trafx; $trafx install apply 203.0.113.10 LONG_RANDOM_SECRET
+   :global trafx; $trafx oc apply oc.example.com you@example.com
+   :global trafx; $trafx location add to-de Germany de.example.com
+   :global trafx; $trafx list
    ```
 
-   Optional globals: `tsTunnel` (routing table for user traffic), `tsPort`, `tsHttp "yes"`, `tsHttps "yes"`,
-   `tsOcserv "yes"` with `tsOcHost` / `tsOcEmail` / `tsOcLocations` / `tsOcDefaultName`. Update and remove with
-   `mikrotik/update.rsc` and `mikrotik/uninstall.rsc` the same way. Check with `/log print where message~"trafx"`.
+   `install` without `apply` is a checklist that changes nothing. A location's exit is a routing table or a
+   tunnel interface; the optional host name sends users straight to that location (image 0.6.0+).
+   `$trafx oc mode host` drops the Group menu so each location is reached only by its own host name.
+   `$trafx help` lists every command (exit, http/https, update, uninstall).
 3. **Linux:**
 
    ```bash
