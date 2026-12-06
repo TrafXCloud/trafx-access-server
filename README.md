@@ -15,7 +15,7 @@
 - [این سرور چه می‌دهد](#features)
 - [قبل از شروع: چه چیزهایی لازم است](#requirements)
 - [قدم ۱: تعریف NAS در پنل](#step1)
-- [قدم ۲ (الف): نصب روی میکروتیک](#mikrotik)
+- [قدم ۲ (الف): نصب روی میکروتیک](#mikrotik) ([روش ساده: ابزار trafx](#trafx-tool))
 - [قدم ۲ (ب): نصب روی سرور لینوکس](#linux)
 - [قدم ۳: تست و اتصال کاربر](#step3)
 - [سازگاری با پنل‌ها](#compat)
@@ -111,6 +111,44 @@ openssl rand -hex 16
 ```
 /ping ghcr.io count=3
 ```
+
+<a id="trafx-tool"></a>
+
+### روش ساده: ابزار trafx
+
+ابزار یک بار دانلود می‌شود و بعد هر کار یک خط است. نصب، OpenConnect و اضافه و حذف لوکیشن بدون نصب دوباره انجام
+می‌شود:
+
+```
+/tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/trafx.rsc" dst-path=trafx.rsc
+/import file-name=trafx.rsc
+/system scheduler add name=trafx-load start-time=startup on-event="/import file-name=trafx.rsc"
+```
+
+> هر دستور ابزار در ترمینال باید با `:global trafx;` شروع شود. بدون آن، `$trafx` بی‌صدا هیچ کاری نمی‌کند.
+
+| کار | دستور |
+|---|---|
+| چک‌لیست (هیچ چیزی تغییر نمی‌کند) | `:global trafx; $trafx install 203.0.113.10 Xk29fhQe8LmvP0wz3Tn7` |
+| نصب | `:global trafx; $trafx install apply 203.0.113.10 Xk29fhQe8LmvP0wz3Tn7` |
+| OpenConnect با گواهی Let's Encrypt | `:global trafx; $trafx oc apply oc.example.com you@example.com` |
+| اضافه کردن لوکیشن | `:global trafx; $trafx location add to-de Germany` |
+| لوکیشن با ساب‌دامین خودش | `:global trafx; $trafx location add to-de Germany de-oc.example.com` |
+| حذف لوکیشن | `:global trafx; $trafx location del de` |
+| خروجی SOCKS5 و ورودی بدون لوکیشن | `:global trafx; $trafx exit to-uk` |
+| وضعیت همه چیز | `:global trafx; $trafx list` |
+| همه‌ی دستورها | `:global trafx; $trafx help` |
+
+- **خروجی لوکیشن** یا یک routing table است یا یک اینترفیس تونل (WireGuard، GRE، ...). ابزار برای هر لوکیشن یک pool
+  آزاد پیدا می‌کند.
+- **ساب‌دامین:** کاربری که با ساب‌دامین یک لوکیشن وصل شود، مستقیم به همان لوکیشن می‌رود. رکورد A ساب‌دامین باید
+  به IP روتر اشاره کند (در Cloudflare ابر خاکستری). ابزار این را قبل از هر تغییری چک می‌کند. همه‌ی ساب‌دامین‌ها
+  در همان یک گواهی Let's Encrypt هستند. ساب‌دامین به ایمیج 0.6.0 یا جدیدتر نیاز دارد.
+- **حالت لوکیشن‌ها:** `$trafx oc mode group` (پیش‌فرض): لوکیشن‌ها در منوی Group اپ هستند و ساب‌دامین اختیاری است.
+  `$trafx oc mode host`: منوی Group نیست و هر لوکیشن فقط با ساب‌دامین خودش وصل می‌شود.
+- اضافه و حذف لوکیشن، ساب‌دامین و تغییر حالت برنامه را ری‌استارت می‌کند: کاربرهای وصل چند ثانیه بعد دوباره وصل
+  می‌شوند.
+- اگر از قبل با روش پایین نصب کرده‌اید، ابزار همان نصب را می‌خواند و نصب دوباره لازم نیست.
 
 ### نصب
 

@@ -1,0 +1,609 @@
+# trafx - TrafX Access Server (trafx-socks) on MikroTik RouterOS 7: install, locations, host names.
+# By TrafX Cloud - https://trafx.cloud - https://t.me/trafxcloud
+# Touches only what trafx-socks made (comment starting with "trafx-socks", envs ENV_TRAFX_SOCKS).
+#
+# Load (once; the scheduler loads it again after every reboot):
+#   /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/trafx.rsc" dst-path=trafx.rsc
+#   /import file-name=trafx.rsc
+#   /system scheduler add name=trafx-load start-time=startup on-event="/import file-name=trafx.rsc"
+# Use (start every terminal line with ":global trafx;", without it $trafx silently does nothing):
+#   :global trafx; $trafx help
+#
+# Install, update and uninstall run the install.rsc / update.rsc / uninstall.rsc of the same
+# repository. :global trafxRepo "local" uses files already on the router instead
+# (trafx-socks-install.rsc, trafx-socks-update.rsc, trafx-socks-uninstall.rsc).
+
+:global trafx do={
+  :local ctName "trafx-socks"
+  :local mark "trafx-socks"
+  :local ocMark "trafx-socks ocserv"
+  :local envList "ENV_TRAFX_SOCKS"
+  :local inIP "172.31.250.2"
+  :local outIP "172.31.250.3"
+  :local repo "https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik"
+  :local maxLoc 10
+
+  # args typed in the console arrive as num/ip types; keep everything as strings
+  :local cmd [:tostr $1]
+  :local sub [:tostr $2]
+  :local a3 [:tostr $3]
+  :local a4 [:tostr $4]
+  :local a5 [:tostr $5]
+
+  # ---- helpers (a helper sees only its own arguments) ----
+  # value of an env of trafx-socks, "" when not set
+  :local envGet do={
+    :local r ""
+    :foreach e in=[/container envs find where list="ENV_TRAFX_SOCKS" and key=$1] do={ :set r [/container envs get $e value] }
+    :return $r
+  }
+  # set (or add) an env; an empty value removes it
+  :local envSet do={
+    :local f [/container envs find where list="ENV_TRAFX_SOCKS" and key=$1]
+    :if ([:len [:tostr $2]] = 0) do={ /container envs remove $f; :return "" }
+    :if ([:len $f] > 0) do={ /container envs set $f value=[:tostr $2] } else={ /container envs add list="ENV_TRAFX_SOCKS" key=$1 value=[:tostr $2] }
+    :return ""
+  }
+  # "a;b;c" -> array (no empty items)
+  :local split do={
+    :local out [:toarray ""]
+    :local rest [:tostr $1]
+    :while ([:len $rest] > 0) do={
+      :local it $rest
+      :local s [:find $rest ";"]
+      :if ([:typeof $s] = "nil") do={ :set rest "" } else={ :set it [:pick $rest 0 $s]; :set rest [:pick $rest ($s + 1) [:len $rest]] }
+      :if ([:len $it] > 0) do={ :set out ($out, $it) }
+    }
+    :return $out
+  }
+  # group id of an exit: lower case, other characters "-", no leading "to-" (as install.rsc)
+  :local mkGid do={
+    :local upper "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    :local lower "abcdefghijklmnopqrstuvwxyz"
+    :local ok "abcdefghijklmnopqrstuvwxyz0123456789_-"
+    :local g ""
+    :local t [:tostr $1]
+    :if ([:len $t] = 0) do={ :return "" }
+    :for i from=0 to=([:len $t] - 1) do={
+      :local ch [:pick $t $i]
+      :local up [:find $upper $ch]
+      :if ([:typeof $up] != "nil") do={ :set ch [:pick $lower $up] }
+      :if ([:typeof [:find $ok $ch]] = "nil") do={ :set ch "-" }
+      :set g ($g . $ch)
+    }
+    :if ([:pick $g 0 3] = "to-") do={ :set g [:pick $g 3 [:len $g]] }
+    :return $g
+  }
+  # env key of a location's host name: OCSERV_VHOST_<id>, "-" as "_" (the image reads [A-Za-z0-9_])
+  :local vhKeyOf do={
+    :local k ""
+    :local t [:tostr $1]
+    :if ([:len $t] = 0) do={ :return "OCSERV_VHOST_" }
+    :for i from=0 to=([:len $t] - 1) do={
+      :local ch [:pick $t $i]
+      :if ($ch = "-") do={ :set ch "_" }
+      :set k ($k . $ch)
+    }
+    :return ("OCSERV_VHOST_" . $k)
+  }
+  # "up" = an active route that is not a blackhole (a kill route is active when the tunnel is down)
+  :local isUp do={
+    :local all [:len [/ip route find where routing-table=$1 active]]
+    :local bh [:len [/ip route find where routing-table=$1 active blackhole]]
+    :return ($all > $bh)
+  }
+  # older versions have a status string instead of the running flag
+  :local ctRunning do={
+    :local r false
+    :do { :set r [/container get $1 running] } on-error={
+      :do { :local st [:tostr [/container get $1 status]]; :set r ($st = "running" || $st = "stopping") } on-error={}
+    }
+    :return $r
+  }
+  # fetch <url> to <file> (or use the file on the router when trafxRepo is "local"), then import it
+  :local runFile do={
+    :global trafxRepo
+    :if ([:tostr $trafxRepo] != "local") do={
+      :do { /tool fetch url=$1 dst-path=$2 } on-error={ :error ("cannot download " . $1 . "; check the router's DNS and internet") }
+      :delay 1s
+    }
+    :if ([:len [/file find where name=$2]] = 0) do={ :error ("file " . $2 . " not found") }
+    /import file-name=$2
+    :return ""
+  }
+
+  :if ([:len $cmd] = 0 || $cmd = "help") do={
+    :put "TrafX Access Server | https://trafx.cloud | https://t.me/trafxcloud"
+    :put "\$trafx list                               (status: proxy, OpenConnect, locations, host names)"
+    :put "\$trafx install <panel-ip> <secret>        (checklist only, changes nothing)"
+    :put "\$trafx install apply <panel-ip> <secret>  (SOCKS5 on port 1080; the secret of the NAS in the panel)"
+    :put "\$trafx oc apply <host> <email> [group|host] (OpenConnect / AnyConnect, Let's Encrypt certificate for <host>)"
+    :put "\$trafx oc apply                           (OpenConnect with a self-signed certificate)"
+    :put "\$trafx oc mode group|host                 (group: locations in the AnyConnect Group menu, host name optional;"
+    :put "                                          host: no menu, each location only by its own host name)"
+    :put "\$trafx location add <exit> <name> [host]  (exit = routing table or tunnel interface; host e.g. de-oc.example.com)"
+    :put "\$trafx location del <id>"
+    :put "\$trafx location host <id> <host|none>    (users who connect to the host get this location directly)"
+    :put "\$trafx location default <name|none>      (the entry without a location; none = first location is the default)"
+    :put "\$trafx exit <table|none>                  (where SOCKS5 users and the entry without a location go out)"
+    :put "\$trafx http on|off    \$trafx https on|off (HTTP / HTTPS proxy on the SOCKS5 port)"
+    :put "\$trafx update [image]                     (latest image, or the given one, e.g. ...:0.5.0-ocserv; settings kept)"
+    :put "\$trafx uninstall [apply]                  (without apply only lists)"
+    :put "location add/del/host, http and https restart the program: connected users reconnect in a few seconds"
+    :return ""
+  }
+
+  # without the container package /container does not exist: every command below would stop with "bad command name"
+  :if ([:len [/system package find where name="container"]] = 0) do={
+    :local v [/system resource get version]
+    :if ([:typeof [:find $v " "]] = "num") do={ :set v [:pick $v 0 [:find $v " "]] }
+    :local ar [/system resource get architecture-name]
+    :local sfx ""
+    :if ($ar != "x86_64" && $ar != "x86") do={ :set sfx ("-" . $ar) }
+    :put "the container package is not installed. Get it (same version as RouterOS), then reboot:"
+    :put ("  /tool fetch url=\"https://download.mikrotik.com/routeros/" . $v . "/container-" . $v . $sfx . ".npk\"")
+    :put "  /system reboot"
+    :put "then turn containers on (it asks for a power cycle or the reset button within 5 minutes):"
+    :put "  /system device-mode update container=yes"
+    :return ""
+  }
+
+  # ---- state ----
+  :local installed ([:len [/container find where name=$ctName]] > 0)
+  :local oc ([$envGet "OCSERV_ENABLED"] = "1")
+  :local pubIP [$envGet "NAS_IP"]
+  :local ocPool [$envGet "OCSERV_POOL"]
+  :if ([:len $ocPool] = 0) do={ :set ocPool "10.20.0.0/16" }
+  :local ocHost [$envGet "OCSERV_HOST"]
+  :local acmeMail [$envGet "ACME_EMAIL"]
+  :local hostMode ([$envGet "OCSERV_LOCATION_MODE"] = "host")
+  # locations: parallel arrays from OCSERV_LOCATIONS ("id:Name:pool;...") and
+  # TRAFX_OC_LOCATIONS ("exit=Name;...", same order, written by install.rsc and this tool)
+  :local lGid [:toarray ""]
+  :local lName [:toarray ""]
+  :local lPool [:toarray ""]
+  :local lExit [:toarray ""]
+  :foreach it in=[$split [$envGet "OCSERV_LOCATIONS"]] do={
+    :local c1 [:find $it ":"]
+    :if ([:typeof $c1] != "nil") do={
+      :local t [:pick $it ($c1 + 1) [:len $it]]
+      :local c2 [:find $t ":"]
+      :if ([:typeof $c2] != "nil") do={
+        :local p [:pick $t ($c2 + 1) [:len $t]]
+        :if ([:typeof [:find $p ":"]] != "nil") do={ :set p [:pick $p 0 [:find $p ":"]] }
+        :set lGid ($lGid, [:pick $it 0 $c1])
+        :set lName ($lName, [:pick $t 0 $c2])
+        :set lPool ($lPool, $p)
+      }
+    }
+  }
+  :foreach it in=[$split [$envGet "TRAFX_OC_LOCATIONS"]] do={
+    :local eq [:find $it "="]
+    :if ([:typeof $eq] != "nil") do={ :set lExit ($lExit, [:pick $it 0 $eq]) } else={ :set lExit ($lExit, $it) }
+  }
+  :local nLoc [:len $lGid]
+  # host names: pool -> host, from OCSERV_VHOST_* ("host=pool")
+  :local vhHost ({})
+  :local vhKey ({})
+  :local otherVh [:toarray ""]
+  :foreach e in=[/container envs find where list=$envList and key~"^OCSERV_VHOST_"] do={
+    :local v [/container envs get $e value]
+    :local eq [:find $v "="]
+    :if ([:typeof $eq] != "nil") do={
+      :local p [:pick $v ($eq + 1) [:len $v]]
+      :set ($vhHost->$p) [:pick $v 0 $eq]
+      :set ($vhKey->$p) [/container envs get $e key]
+    }
+  }
+  # index of a location by id, exit or name; -1 when none
+  :local findLoc -1
+  :if ([:len $a3] > 0 && $nLoc > 0) do={
+    :for i from=0 to=($nLoc - 1) do={
+      :if ($findLoc < 0 && (($lGid->$i) = $a3 || ($lExit->$i) = $a3 || ($lName->$i) = $a3)) do={ :set findLoc $i }
+    }
+  }
+  # the routing table a location's pool is marked to (from its mangle rule)
+  :local locTable do={
+    :local r ""
+    :foreach m in=[/ip firewall mangle find where action="mark-routing" src-address=$1 comment~"^trafx-socks"] do={ :set r [/ip firewall mangle get $m new-routing-mark] }
+    :return $r
+  }
+  # stop and start the container, waiting for each step; envs are read at start
+  :local restart do={
+    :local ids [/container find where name="trafx-socks"]
+    :if ([:len $ids] = 0) do={ :return false }
+    :local id [:pick $ids 0]
+    :local run do={
+      :local r false
+      :do { :set r [/container get $1 running] } on-error={
+        :do { :local st [:tostr [/container get $1 status]]; :set r ($st = "running" || $st = "stopping") } on-error={}
+      }
+      :return $r
+    }
+    :put "trafx-socks: restarting the program..."
+    :do { /container stop $id } on-error={}
+    :local n 0
+    :while ([$run $id] and $n < 60) do={ :delay 1s; :set n ($n + 1) }
+    :local up false
+    :for i from=1 to=40 do={
+      :if (!$up) do={
+        :do { /container start $id } on-error={}
+        :delay 3s
+        :if ([$run $id]) do={ :set up true }
+      }
+    }
+    :if ($up) do={ :put "trafx-socks: running again (a new certificate, if one is needed, takes up to a minute: \$trafx list)" } else={ :put "trafx-socks: did not start; see /log print where message~\"trafx\"" }
+    :return $up
+  }
+  # write the location arrays back to the envs
+  :local saveLocs do={
+    :local envSet do={
+      :local f [/container envs find where list="ENV_TRAFX_SOCKS" and key=$1]
+      :if ([:len [:tostr $2]] = 0) do={ /container envs remove $f; :return "" }
+      :if ([:len $f] > 0) do={ /container envs set $f value=[:tostr $2] } else={ /container envs add list="ENV_TRAFX_SOCKS" key=$1 value=[:tostr $2] }
+      :return ""
+    }
+    :local s1 ""
+    :local s2 ""
+    :if ([:len $gids] > 0) do={ :for i from=0 to=([:len $gids] - 1) do={
+      :if ([:len $s1] > 0) do={ :set s1 ($s1 . ";"); :set s2 ($s2 . ";") }
+      :set s1 ($s1 . ($gids->$i) . ":" . ($names->$i) . ":" . ($pools->$i))
+      :set s2 ($s2 . ($exits->$i) . "=" . ($names->$i))
+    } }
+    [$envSet "OCSERV_LOCATIONS" $s1]
+    [$envSet "TRAFX_OC_LOCATIONS" $s2]
+    :return ""
+  }
+  # a host name must point to the router, or Let's Encrypt fails for every name of the certificate
+  :local checkHost do={
+    :local h [:tostr $1]
+    :local want [:tostr $2]
+    :if ([:len $h] < 4 || [:typeof [:find $h "."]] = "nil" || [:typeof [:find $h " "]] != "nil" || [:typeof [:find $h "="]] != "nil" || [:typeof [:find $h ";"]] != "nil") do={ :return ("bad host name " . $h) }
+    :local got ""
+    :do { :set got [:tostr [:resolve $h]] } on-error={}
+    :if ([:len $got] = 0) do={ :return ($h . " does not resolve; make an A record to " . $want . " (Cloudflare: DNS only, grey cloud)") }
+    :if ($got != $want) do={ :return ($h . " points to " . $got . ", not to this router " . $want . " (Cloudflare: DNS only, grey cloud)") }
+    :return ""
+  }
+
+  # ---- list ----
+  :if ($cmd = "list") do={
+    :if (!$installed) do={ :put "trafx-socks is not installed: \$trafx install <panel-ip> <secret>"; :return "" }
+    :local id [:pick [/container find where name=$ctName] 0]
+    :local st "STOPPED"
+    :if ([$ctRunning $id]) do={ :set st "running" }
+    :local img ""
+    :do { :set img [:tostr [/container get $id remote-image]] } on-error={}
+    :put ("program: " . $st . "  " . $img)
+    :put ("panel: " . [$envGet "RADIUS_SERVER"] . "  NAS ip: " . $pubIP)
+    :local pa ""
+    :foreach l in=[/log find where message~"accounting-on"] do={ :set pa [/log get $l message] }
+    :if ([:len $pa] > 0) do={ :put ("  last panel answer in the log: " . $pa) }
+    :local sp ""
+    :foreach r in=[/ip firewall nat find where comment=$mark and chain=dstnat and protocol="tcp"] do={ :set sp [:tostr [/ip firewall nat get $r dst-port]] }
+    :local px "SOCKS5"
+    :if ([$envGet "HTTP_ENABLED"] = "1") do={ :set px ($px . " + HTTP") }
+    :if ([$envGet "HTTPS_ENABLED"] = "1") do={ :set px ($px . " + HTTPS") }
+    :put ("proxy: " . $px . " on " . $pubIP . ":" . $sp)
+    :local ex "direct (router's own internet)"
+    :foreach m in=[/ip firewall mangle find where comment=$mark and action="mark-routing"] do={
+      :local t [/ip firewall mangle get $m new-routing-mark]
+      :local u "DOWN"
+      :if ([$isUp $t]) do={ :set u "up" }
+      :set ex ($t . "  " . $u)
+    }
+    :put ("exit: " . $ex)
+    :if (!$oc) do={ :put "OpenConnect: off  (\$trafx oc apply <host> <email>)"; :return "" }
+    :local cert "self-signed"
+    :if ([:len $acmeMail] > 0) do={
+      :set cert "Let's Encrypt"
+      :foreach l in=[/log find where message~"certificate (ok|FAILED|for:)"] do={ :set cert ("Let's Encrypt, last log: " . [/log get $l message]) }
+    }
+    :local hn $pubIP
+    :if ([:len $ocHost] > 0) do={ :set hn $ocHost }
+    :put ("OpenConnect: " . $hn . ":" . [$envGet "OCSERV_PORT"] . "  certificate: " . $cert)
+    :if ($hostMode) do={ :put "locations: by host name only (no Group menu)  (\$trafx oc mode group)" } else={ :put "locations: Group menu, host names optional  (\$trafx oc mode host)" }
+    :local dn [$envGet "OCSERV_DEFAULT_NAME"]
+    :if ([:len $dn] = 0) do={ :set dn "Default" }
+    :if ($nLoc = 0) do={ :set dn "(all users)" }
+    :put ("  " . $dn . "  pool " . $ocPool . "  (exit above)")
+    :local warn false
+    :if ($nLoc > 0) do={ :for i from=0 to=($nLoc - 1) do={
+      :local p ($lPool->$i)
+      :local t [$locTable $p]
+      :local u "DOWN"
+      :if ([:len $t] > 0 && [$isUp $t]) do={ :set u "up" }
+      :local h ""
+      :if ([:typeof ($vhHost->$p)] = "str") do={ :set h ("  host " . ($vhHost->$p)) }
+      :put ("  " . ($lGid->$i) . "  " . ($lName->$i) . "  exit " . ($lExit->$i) . "  pool " . $p . "  " . $u . $h)
+      :if ([:len $t] = 0 || [:len [/ip route find where dst-address=$p comment~"^trafx-socks"]] = 0 || [:len [/ip firewall nat find where src-address=$p comment~"^trafx-socks"]] = 0) do={
+        :put ("  WARNING: rules of " . ($lGid->$i) . " are missing; fix: \$trafx location del " . ($lGid->$i) . " then add it again")
+        :set warn true
+      }
+      :if ($hostMode && [:len $h] = 0) do={ :put ("  WARNING: " . ($lGid->$i) . " has no host name; in host mode nobody can reach it: \$trafx location host " . ($lGid->$i) . " <host>"); :set warn true }
+      :if ([:len $h] > 0) do={
+        :local hc [$checkHost ($vhHost->$p) $pubIP]
+        :if ([:len $hc] > 0) do={ :put ("  WARNING: " . $hc . "; the certificate cannot be renewed until it is fixed"); :set warn true }
+      }
+    } }
+    :if ($nLoc != [:len $lExit]) do={ :put "WARNING: OCSERV_LOCATIONS and TRAFX_OC_LOCATIONS do not match; run install apply again" }
+    :foreach p,h in=$vhHost do={
+      :local isLoc false
+      :foreach q in=$lPool do={ :if ($q = $p) do={ :set isLoc true } }
+      :if (!$isLoc) do={ :put ("  host " . $h . " -> pool " . $p . " (not a location: users get the Group menu)") }
+    }
+    :if ($nLoc < $maxLoc) do={ :put "add a location: \$trafx location add <exit> <name> [host]" }
+    :return ""
+  }
+
+  # ---- location ----
+  :if ($cmd = "location") do={
+    :if (!$installed) do={ :error "trafx-socks is not installed: \$trafx install <panel-ip> <secret>" }
+    :if (!$oc) do={ :error "locations are for OpenConnect; turn it on first: \$trafx oc apply <host> <email>" }
+
+    :if ($sub = "add") do={
+      :local vx $a3
+      :local vn $a4
+      :local vh $a5
+      :if ([:len $vx] = 0 || [:len $vn] = 0) do={ :error "usage: \$trafx location add <exit> <name> [host]   (exit: a routing table or a tunnel interface; /routing table print)" }
+      :if ([:typeof [:find $vn ":"]] != "nil" || [:typeof [:find $vn ";"]] != "nil" || [:typeof [:find $vn "="]] != "nil") do={ :error "the name may not contain : ; =" }
+      :if ($nLoc >= $maxLoc) do={ :error ("at most " . $maxLoc . " locations") }
+      :local g [$mkGid $vx]
+      :if ([:len $g] = 0 || $g = "main") do={ :error ($vx . " gives the id \"" . $g . "\"; use another table or interface name") }
+      :foreach x in=$lGid do={ :if ($x = $g) do={ :error ("location " . $g . " already exists (\$trafx location del " . $g . " first)") } }
+      # the exit: a routing table, else a point-to-point tunnel interface (then a table is made for it)
+      :local vt $vx
+      :local vif ""
+      :if ([:len [/routing table find where name=$vx]] = 0) do={
+        :if ([:len [/interface find where name=$vx]] = 0) do={ :error ($vx . " is neither a routing table nor an interface (/routing table print)") }
+        :set vif $vx
+        :set vt ("trafx-oc-" . $g)
+        :if ([:len [/routing table find where name=$vt]] > 0) do={ :error ("routing table " . $vt . " already exists") }
+      }
+      # pool: first free 10.21-10.39 /16 that no location, the default entry or another rule uses
+      :local vp ""
+      :for o from=21 to=39 do={
+        :local cand ("10." . $o . ".0.0/16")
+        :local used ($cand = $ocPool)
+        :foreach q in=$lPool do={ :if ($q = $cand) do={ :set used true } }
+        :if ([:typeof ($vhHost->$cand)] = "str") do={ :set used true }
+        :if ([:len $vp] = 0 && !$used) do={
+          :if ([:len [/ip route find where dst-address in $cand]] = 0 && [:len [/ip firewall mangle find where src-address=$cand]] = 0 && [:len [/ip firewall nat find where src-address=$cand]] = 0) do={ :set vp $cand }
+        }
+      }
+      :if ([:len $vp] = 0) do={ :error "no free pool in 10.21-10.39.0.0/16" }
+      :if ($hostMode && [:len $vh] = 0) do={ :error "host mode: give the location's host name: \$trafx location add <exit> <name> <host>" }
+      :if ([:len $vh] > 0) do={
+        :if ([:len $acmeMail] = 0) do={ :error "a host name needs the Let's Encrypt certificate: \$trafx oc apply <host> <email> first" }
+        :local hc [$checkHost $vh $pubIP]
+        :if ([:len $hc] > 0) do={ :error ($hc . "; nothing was changed") }
+        :foreach p,h in=$vhHost do={ :if ($h = $vh) do={ :error ($vh . " is already used") } }
+        :if ($vh = $ocHost) do={ :error ($vh . " is the main host name; use a sub-domain per location") }
+      }
+      # rules (as install.rsc)
+      :if ([:len $vif] > 0) do={
+        /routing table add name=$vt fib comment=$ocMark
+        /ip route add dst-address=0.0.0.0/0 gateway=$vif routing-table=$vt comment=$ocMark
+      }
+      /ip route add dst-address=$vp gateway=$inIP comment=$ocMark
+      /ip firewall nat add chain=srcnat action=masquerade src-address=$vp comment=$ocMark
+      /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$vp dst-address-type=!local comment=$ocMark
+      /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$vp comment=$ocMark
+      [$saveLocs gids=($lGid, $g) names=($lName, $vn) pools=($lPool, $vp) exits=($lExit, $vx)]
+      :if ([:len [$envGet "OCSERV_DEFAULT_NAME"]] = 0) do={ [$envSet "OCSERV_DEFAULT_NAME" "Default"] }
+      :if ([:len $vh] > 0) do={ [$envSet [$vhKeyOf $g] ($vh . "=" . $vp)] }
+      :local u "DOWN (the tunnel has no active route yet)"
+      :if ([$isUp $vt]) do={ :set u "up" }
+      :put ("location " . $g . " (" . $vn . "): exit " . $vx . ", pool " . $vp . ", " . $u)
+      :if ([:len $vh] > 0) do={ :put ("  host " . $vh . ": users who connect to it get " . $vn . " directly; the certificate is renewed with this name") }
+      [$restart]
+      :return ""
+    }
+
+    :if ($sub = "del") do={
+      :if ($findLoc < 0) do={ :error "usage: \$trafx location del <id>   (ids: \$trafx list)" }
+      :local i $findLoc
+      :local vp ($lPool->$i)
+      :local vt [$locTable $vp]
+      /ip firewall mangle remove [find where src-address=$vp comment~"^trafx-socks"]
+      /ip firewall nat remove [find where src-address=$vp comment~"^trafx-socks"]
+      /ip route remove [find where dst-address=$vp comment~"^trafx-socks"]
+      # a table made for a tunnel interface goes too
+      :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt comment=$ocMark]] > 0) do={
+        /ip route remove [find where routing-table=$vt comment~"^trafx-socks"]
+        /routing table remove [find where name=$vt comment=$ocMark]
+      }
+      :if ([:typeof ($vhKey->$vp)] = "str") do={ [$envSet ($vhKey->$vp) ""] }
+      :local g2 [:toarray ""]
+      :local n2 [:toarray ""]
+      :local p2 [:toarray ""]
+      :local x2 [:toarray ""]
+      :for k from=0 to=($nLoc - 1) do={
+        :if ($k != $i) do={
+          :set g2 ($g2, ($lGid->$k))
+          :set n2 ($n2, ($lName->$k))
+          :set p2 ($p2, ($lPool->$k))
+          :set x2 ($x2, ($lExit->$k))
+        }
+      }
+      [$saveLocs gids=$g2 names=$n2 pools=$p2 exits=$x2]
+      # "none" needs a location to be the default
+      :if ([:len $g2] = 0) do={ [$envSet "OCSERV_DEFAULT_NAME" ""]; [$envSet "OCSERV_PROFILE" ""] }
+      :put ("location " . ($lGid->$i) . " (" . ($lName->$i) . ") removed")
+      [$restart]
+      :return ""
+    }
+
+    :if ($sub = "host") do={
+      :if ($findLoc < 0 || [:len $a4] = 0) do={ :error "usage: \$trafx location host <id> <host|none>" }
+      :local vp ($lPool->$findLoc)
+      :local k [$vhKeyOf ($lGid->$findLoc)]
+      :if ([:typeof ($vhKey->$vp)] = "str") do={ :set k ($vhKey->$vp) }
+      :if ($a4 = "none") do={
+        :if ([:typeof ($vhKey->$vp)] != "str") do={ :put "this location has no host name"; :return "" }
+        :if ($hostMode) do={ :error "host mode: a location needs its host name (\$trafx oc mode group first, or location del)" }
+        [$envSet $k ""]
+        :put ("host name of " . ($lGid->$findLoc) . " removed")
+      } else={
+        :if ([:len $acmeMail] = 0) do={ :error "a host name needs the Let's Encrypt certificate: \$trafx oc apply <host> <email> first" }
+        :local hc [$checkHost $a4 $pubIP]
+        :if ([:len $hc] > 0) do={ :error ($hc . "; nothing was changed") }
+        :foreach p,h in=$vhHost do={ :if ($h = $a4 && $p != $vp) do={ :error ($a4 . " is already used") } }
+        :if ($a4 = $ocHost) do={ :error ($a4 . " is the main host name; use a sub-domain per location") }
+        [$envSet $k ($a4 . "=" . $vp)]
+        :put ("host " . $a4 . " -> " . ($lName->$findLoc) . "; the certificate is renewed with this name")
+      }
+      [$restart]
+      :return ""
+    }
+
+    :if ($sub = "default") do={
+      :if ([:len $a3] = 0) do={ :error "usage: \$trafx location default <name|none>" }
+      :if ([:typeof [:find $a3 ":"]] != "nil" || [:typeof [:find $a3 ";"]] != "nil") do={ :error "the name may not contain : ;" }
+      :if ($nLoc = 0) do={ :error "add a location first" }
+      [$envSet "OCSERV_DEFAULT_NAME" $a3]
+      :put ("entry without a location: " . $a3)
+      [$restart]
+      :return ""
+    }
+    :error "usage: \$trafx location add|del|host|default ...   (\$trafx help)"
+  }
+
+  # ---- exit (tunnel of SOCKS5 users and of the entry without a location) ----
+  :if ($cmd = "exit") do={
+    :if (!$installed) do={ :error "trafx-socks is not installed" }
+    :if ([:len $sub] = 0) do={ :error "usage: \$trafx exit <table|none>   (/routing table print)" }
+    :local vt $sub
+    :if ($vt = "none") do={ :set vt "" }
+    :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt]] = 0) do={ :error ("routing table " . $vt . " not found (/routing table print)") }
+    /ip firewall mangle remove [find where comment=$mark and action="mark-routing"]
+    /ip firewall mangle remove [find where comment=$ocMark and action="mark-routing" and src-address=$ocPool]
+    :if ([:len $vt] > 0) do={
+      /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$outIP dst-address-type=!local comment=$mark
+      :if ($oc) do={ /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$ocPool dst-address-type=!local comment=$ocMark }
+    }
+    # with a tunnel the program asks public DNS (the router's DNS may answer with local addresses)
+    :local dnsWant ""
+    :if ([:len $vt] > 0) do={ :set dnsWant "1.1.1.1:53,8.8.8.8:53" }
+    :local dnsHave [$envGet "DNS"]
+    :if ($vt = "") do={ :put "exit: direct" } else={ :put ("exit: " . $vt) }
+    :if ($dnsHave != $dnsWant) do={ [$envSet "DNS" $dnsWant]; [$restart] }
+    :return ""
+  }
+
+  # ---- http / https ----
+  :if ($cmd = "http" || $cmd = "https") do={
+    :if (!$installed) do={ :error "trafx-socks is not installed" }
+    :if ($sub != "on" && $sub != "off") do={ :error ("usage: \$trafx " . $cmd . " on|off") }
+    :local k "HTTP_ENABLED"
+    :if ($cmd = "https") do={
+      :set k "HTTPS_ENABLED"
+      :if ($sub = "on" && ([:len $acmeMail] = 0 || [:len $ocHost] = 0)) do={ :error "HTTPS needs the Let's Encrypt certificate: \$trafx oc apply <host> <email> first" }
+    }
+    :local v ""
+    :if ($sub = "on") do={ :set v "1" }
+    :if ([$envGet $k] = $v) do={ :put ($cmd . " is already " . $sub); :return "" }
+    [$envSet $k $v]
+    :put ($cmd . " proxy " . $sub)
+    [$restart]
+    :return ""
+  }
+
+  # ---- install / oc (install.rsc does the work) ----
+  :if ($cmd = "install") do={
+    :local ap ($sub = "apply")
+    :local vpanel $sub
+    :local vsec $a3
+    :if ($ap) do={ :set vpanel $a3; :set vsec $a4 }
+    :if ([:len $vpanel] = 0 && $installed) do={ :set vpanel [$envGet "RADIUS_SERVER"] }
+    :if ([:len $vsec] = 0 && $installed) do={ :set vsec [$envGet "RADIUS_SECRET"] }
+    :local bad false
+    :local ar [/system resource get architecture-name]
+    :if ($ar = "x86_64" || $ar = "arm64" || $ar = "arm") do={ :put ("OK    architecture " . $ar) } else={ :put ("WARN  architecture " . $ar . " cannot run containers (x86_64, arm64, arm)"); :set bad true }
+    :local dm false
+    :do { :set dm ([:tostr [/system device-mode get container]] = "true" || [:tostr [/system device-mode get container]] = "yes") } on-error={}
+    :if ($dm) do={ :put "OK    containers allowed (device-mode)" } else={ :put "WARN  containers not allowed: /system device-mode update container=yes, then power off/on (CHR) or press reset"; :set bad true }
+    :if ([:len [/system package find where name="container" and !disabled]] > 0) do={ :put "OK    container package" } else={ :put "WARN  the container package is disabled"; :set bad true }
+    :local mem ([/system resource get total-memory] / 1048576)
+    :if ($mem >= 512) do={ :put ("OK    RAM " . $mem . " MB") } else={ :put ("WARN  RAM " . $mem . " MB; 512 MB or more is needed") }
+    :local rs ""
+    :do { :set rs [:tostr [:resolve "ghcr.io"]] } on-error={}
+    :if ([:len $rs] > 0) do={ :put "OK    ghcr.io resolves (image download)" } else={ :put "WARN  ghcr.io does not resolve: check /ip dns"; :set bad true }
+    :if ([:len $vpanel] > 0) do={ :put ("OK    panel " . $vpanel) } else={ :put "WARN  no panel ip: \$trafx install <panel-ip> <secret>"; :set bad true }
+    :if ([:len $vsec] >= 8) do={ :put "OK    secret" } else={ :put "WARN  the secret needs 8+ characters, the same as the NAS in the panel"; :set bad true }
+    :if ($installed) do={ :put "OK    already installed: apply installs again with the same settings, locations and host names" } else={ :put "ADD   bridge br-trafx-socks (172.31.250.0/24), container trafx-socks, SOCKS5 on port 1080" }
+    :if (!$ap) do={
+      :if (!$bad) do={ :put "ready: \$trafx install apply <panel-ip> <secret>" }
+      :return ""
+    }
+    :if ($bad) do={ :error "fix the WARN lines first" }
+    :global tsPanel
+    :global tsSecret
+    :set tsPanel $vpanel
+    :set tsSecret $vsec
+    [$runFile ($repo . "/install.rsc") "trafx-socks-install.rsc"]
+    :put "next: \$trafx list, and for OpenConnect \$trafx oc apply <host> <email>"
+    :return ""
+  }
+
+  :if ($cmd = "oc") do={
+    :if (!$installed) do={ :error "install first: \$trafx install apply <panel-ip> <secret>" }
+    :if ($sub = "mode") do={
+      :if ($a3 != "group" && $a3 != "host") do={ :error "usage: \$trafx oc mode group|host" }
+      :if (!$oc) do={ :error "OpenConnect is off: \$trafx oc apply <host> <email> [group|host]" }
+      :if (($a3 = "host") = $hostMode) do={ :put ("mode is already " . $a3); :return "" }
+      :if ($a3 = "host") do={
+        :if ([:len $acmeMail] = 0) do={ :error "host mode needs the Let's Encrypt certificate: \$trafx oc apply <host> <email> first" }
+        :local miss ""
+        :if ($nLoc > 0) do={ :for i from=0 to=($nLoc - 1) do={ :if ([:typeof ($vhHost->($lPool->$i))] != "str") do={ :set miss ($miss . " " . ($lGid->$i)) } } }
+        :if ([:len $miss] > 0) do={ :error ("give these locations a host name first (\$trafx location host <id> <host>):" . $miss) }
+        [$envSet "OCSERV_LOCATION_MODE" "host"]
+        :put "mode host: no Group menu; each location by its own host name, the main host name is the entry without a location"
+      } else={
+        [$envSet "OCSERV_LOCATION_MODE" ""]
+        :put "mode group: locations in the Group menu; locations with a host name are also reached directly by it"
+      }
+      [$restart]
+      :return ""
+    }
+    :if ($sub != "apply") do={ :error "usage: \$trafx oc apply <host> <email> [group|host]   (or without host and email: self-signed certificate)" }
+    :if ([:len $a5] > 0 && $a5 != "group" && $a5 != "host") do={ :error "the mode is group or host" }
+    :if ($a5 = "host" && [:len $a3] = 0) do={ :error "host mode needs a host name and an email" }
+    :if ([:len $a3] > 0 && [:len $a4] = 0) do={ :error "Let's Encrypt needs an email: \$trafx oc apply <host> <email>" }
+    :if ([:len $a3] > 0) do={
+      :local hc [$checkHost $a3 $pubIP]
+      :if ([:len $hc] > 0) do={ :error ($hc . "; nothing was changed") }
+    }
+    :global tsOcserv
+    :global tsOcHost
+    :global tsOcEmail
+    :set tsOcserv "yes"
+    :set tsOcHost $a3
+    :set tsOcEmail $a4
+    :global tsOcMode
+    :set tsOcMode $a5
+    [$runFile ($repo . "/install.rsc") "trafx-socks-install.rsc"]
+    :put "next: \$trafx location add <exit> <name> [host]"
+    :return ""
+  }
+
+  :if ($cmd = "update") do={
+    :if (!$installed) do={ :error "trafx-socks is not installed" }
+    :global tsImage
+    :set tsImage $sub
+    [$runFile ($repo . "/update.rsc") "trafx-socks-update.rsc"]
+    :put "to update this tool too: /tool fetch and /import of trafx.rsc again"
+    :return ""
+  }
+
+  :if ($cmd = "uninstall") do={
+    :put ("container: " . [:len [/container find where name=$ctName]] . ", NAT: " . [:len [/ip firewall nat find where comment~"^trafx-socks"]] . ", mangle: " . [:len [/ip firewall mangle find where comment~"^trafx-socks"]] . ", routes: " . [:len [/ip route find where comment~"^trafx-socks"]] . ", tables: " . [:len [/routing table find where comment~"^trafx-socks"]] . ", envs: " . [:len [/container envs find where list=$envList]])
+    :if ($sub != "apply") do={ :put "these are removed by: \$trafx uninstall apply   (back up first: /export file=before-trafx-uninstall)"; :return "" }
+    [$runFile ($repo . "/uninstall.rsc") "trafx-socks-uninstall.rsc"]
+    :put "the tool itself stays; to remove it too: /system scheduler remove [find where name=trafx-load]"
+    :return ""
+  }
+
+  :error ("unknown command " . $cmd . ": \$trafx help")
+}
+:put "trafx loaded. In the terminal: :global trafx; \$trafx help"

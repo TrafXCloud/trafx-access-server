@@ -1,7 +1,10 @@
 # Updates trafx-socks to the latest image; settings (envs) are kept.
 #   /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/update.rsc" dst-path=trafx-socks-update.rsc
 #   /import trafx-socks-update.rsc
+# Optional, a given image instead of the latest (e.g. to try a version or go back to one):
+#   :global tsImage "ghcr.io/trafxcloud/trafx-access-server:0.5.0-ocserv"
 {
+:global tsImage
 :put "TrafX Access Server by TrafX Cloud | https://trafx.cloud | https://t.me/trafxcloud"
 :local image "ghcr.io/trafxcloud/trafx-access-server:latest"
 :local ctName "trafx-socks"
@@ -13,6 +16,9 @@
 # Installed with ocserv: keep that image and the /data mount.
 :local oc ([:len [/container envs find where list="ENV_TRAFX_SOCKS" and key="OCSERV_ENABLED" and value="1"]] > 0)
 :if ($oc) do={ :set image "ghcr.io/trafxcloud/trafx-access-server:ocserv" }
+:if ([:typeof $tsImage] = "str" and [:len $tsImage] > 0) do={ :set image $tsImage }
+/system script environment remove [find where name="tsImage"]
+:put ("trafx-socks: image " . $image)
 :local old [:pick [/container find where name=$ctName] 0]
 :do { /container set $old restart-policy=no } on-error={}
 :do { /container stop $old } on-error={}

@@ -29,6 +29,8 @@
 #                                       "none" = no such entry, the FIRST location is the default)
 #   :global tsOcProfile "no"            (optional: locations only in the Group menu, not added
 #                                       to the app's connection list; default "yes")
+#   :global tsOcMode "host"             (optional: no Group menu, each location only by its own host
+#                                       name, set with the trafx tool; default "group")
 #   :global tsImageFile "disk1/trafx-socks-ocserv-amd64.tar"  (optional: image tar on the router instead of the registry)
 #   /tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/install.rsc" dst-path=trafx-socks-install.rsc
 #   /import trafx-socks-install.rsc
@@ -53,6 +55,7 @@
 :global tsOcDefaultName
 :global tsOcProfile
 :global tsImageFile
+:global tsOcMode
 
 :put "TrafX Access Server by TrafX Cloud | https://trafx.cloud | https://t.me/trafxcloud"
 :local ctName "trafx-socks"
@@ -155,6 +158,26 @@
 :local locIfaces [:toarray ""]
 :local locPools [:toarray ""]
 :local locGids ";"
+# A location keeps the pool it has (re-install, or set by the trafx tool), so
+# its rules and host name stay right; a new one takes the first free
+# 10.21-10.39 /16 that nothing else on the router uses.
+:local oldLocs ""
+:if ([:len [/container envs find where list=$envList and key="OCSERV_LOCATIONS"]] > 0) do={
+  :set oldLocs [/container envs get [:pick [/container envs find where list=$envList and key="OCSERV_LOCATIONS"] 0] value]
+}
+:local usedPools ";"
+:local oldRest $oldLocs
+:while ([:len $oldRest] > 0) do={
+  :local it $oldRest
+  :local s [:find $oldRest ";"]
+  :if ([:typeof $s] = "nil") do={ :set oldRest "" } else={ :set it [:pick $oldRest 0 $s]; :set oldRest [:pick $oldRest ($s + 1) [:len $oldRest]] }
+  :local c [:find $it ":"]
+  :if ([:typeof $c] != "nil") do={
+    :local tail [:pick $it ($c + 1) [:len $it]]
+    :local c2 [:find $tail ":"]
+    :if ([:typeof $c2] != "nil") do={ :set usedPools ($usedPools . [:pick $tail ($c2 + 1) [:len $tail]] . ";") }
+  }
+}
 :local upper "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 :local lower "abcdefghijklmnopqrstuvwxyz"
 :local idChars "abcdefghijklmnopqrstuvwxyz0123456789_-"
@@ -200,7 +223,30 @@
     }
     :set n ($n + 1)
     :if ($n > 10) do={ :error "tsOcLocations: at most 10 locations" }
-    :local lpool ("10." . (20 + $n) . ".0.0/16")
+    # Its pool from before ("<gid>:<name>:<pool>"), else the first free one.
+    :local lpool ""
+    :local og [:find (";" . $oldLocs) (";" . $gid . ":")]
+    :if ([:typeof $og] != "nil") do={
+      :local it [:pick $oldLocs $og [:len $oldLocs]]
+      :local s [:find $it ";"]
+      :if ([:typeof $s] != "nil") do={ :set it [:pick $it 0 $s] }
+      :local tail [:pick $it ([:len $gid] + 1) [:len $it]]
+      :local c2 [:find $tail ":"]
+      :if ([:typeof $c2] != "nil") do={ :set lpool [:pick $tail ($c2 + 1) [:len $tail]] }
+      :if ([:typeof [:find $lpool ":"]] != "nil") do={ :set lpool [:pick $lpool 0 [:find $lpool ":"]] }
+    }
+    :if ([:len $lpool] = 0) do={
+      :for o from=21 to=39 do={
+        :local cand ("10." . $o . ".0.0/16")
+        :if ([:len $lpool] = 0 and [:typeof [:find $usedPools (";" . $cand . ";")]] = "nil" and $cand != $ocPool) do={
+          :if ([:len [/ip route find where dst-address in $cand and !(comment~"^trafx-socks")]] = 0 and [:len [/ip firewall mangle find where src-address=$cand and !(comment~"^trafx-socks")]] = 0) do={
+            :set lpool $cand
+          }
+        }
+      }
+      :if ([:len $lpool] = 0) do={ :error "tsOcLocations: no free pool in 10.21-10.39.0.0/16" }
+    }
+    :set usedPools ($usedPools . $lpool . ";")
     :set locTables ($locTables, $markTbl)
     :set locIfaces ($locIfaces, $viaIf)
     :set locPools ($locPools, $lpool)
@@ -208,6 +254,10 @@
     :set locEnv ($locEnv . $gid . ":" . $lname . ":" . $lpool)
   }
 }
+# Location mode: "" = keep what is set, "group" or "host".
+:local ocMode ""
+:if ([:typeof $tsOcMode] = "str") do={ :set ocMode $tsOcMode }
+:if ([:len $ocMode] > 0 and $ocMode != "group" and $ocMode != "host") do={ :error "tsOcMode: group or host" }
 :if ($n > 0 and !$oc) do={ :error "tsOcLocations needs :global tsOcserv \"yes\"" }
 :if ($oc and [:len $ocHost] > 0 and [:len $ocEmail] = 0) do={ :error "tsOcHost needs tsOcEmail for the Let's Encrypt certificate" }
 
@@ -352,6 +402,14 @@
 }
 
 # ---- settings for the program ----
+# Host names per location (OCSERV_VHOST_*, set by the trafx tool or by hand)
+# and the location mode are kept, with ocserv; tsOcMode sets the mode.
+:local vhKeys [:toarray ""]
+:local vhVals [:toarray ""]
+:foreach e in=[/container envs find where list=$envList and key~"^OCSERV_(VHOST_|LOCATION_MODE)"] do={
+  :set vhKeys ($vhKeys, [/container envs get $e key])
+  :set vhVals ($vhVals, [/container envs get $e value])
+}
 /container envs remove [find where list=$envList]
 /container envs add list=$envList key=RADIUS_SERVER value=$tsPanel
 /container envs add list=$envList key=RADIUS_SECRET value=$tsSecret
@@ -387,6 +445,12 @@
     # Kept for re-installs only (the program does not read it).
     /container envs add list=$envList key=TRAFX_OC_LOCATIONS value=$locSpec
   }
+  :if ([:len $vhKeys] > 0) do={ :for k from=0 to=([:len $vhKeys] - 1) do={
+    :if (($vhKeys->$k) != "OCSERV_LOCATION_MODE" or [:len $ocMode] = 0) do={
+      /container envs add list=$envList key=($vhKeys->$k) value=($vhVals->$k)
+    }
+  } }
+  :if ($ocMode = "host") do={ /container envs add list=$envList key=OCSERV_LOCATION_MODE value="host" }
   # /data keeps the certificate and the acme.sh account across updates
   # (Let's Encrypt allows 5 identical certificates a week).
   :if ([:len [/container mounts find where list=$mountList]] = 0) do={
@@ -431,7 +495,7 @@
 }
 
 # The secret is in the container settings now; drop the globals.
-/system script environment remove [find where name~"^ts(Panel|Secret|License|Tunnel|PublicIP|Disk|Port|Http|Https|Ocserv|OcHost|OcEmail|OcPort|OcPool|OcLocations|OcDefaultName|OcProfile|ImageFile)\$"]
+/system script environment remove [find where name~"^ts(Panel|Secret|License|Tunnel|PublicIP|Disk|Port|Http|Https|Ocserv|OcHost|OcEmail|OcPort|OcPool|OcLocations|OcDefaultName|OcProfile|OcMode|ImageFile)\$"]
 
 :if ($running) do={
   :put ("trafx-socks: running. SOCKS5 " . $publicIP . ":" . $port . " (TCP+UDP). Log: /log print where message~\"trafx\"")
