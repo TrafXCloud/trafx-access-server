@@ -122,6 +122,8 @@
 :if ([:typeof $tsTunnel] = "str") do={ :set tunnel $tsTunnel }
 :if ([:len $tunnel] > 0 and [:len [/routing table find where name=$tunnel]] = 0) do={ :error ("routing table " . $tunnel . " not found") }
 :local port "1080"
+# a re-install keeps the SOCKS5 port in use ("trafx socks port"), unless tsPort is given
+:foreach r in=[/ip firewall nat find where comment=$mark and chain=dstnat and protocol="tcp" and to-ports="1080"] do={ :set port [:tostr [/ip firewall nat get $r dst-port]] }
 :if ([:typeof $tsPort] = "str" and [:len $tsPort] > 0) do={ :set port $tsPort }
 :if ([:len [/system package find where name="container" and !disabled]] = 0) do={ :error "install and enable the container package first" }
 :local arch [/system resource get architecture-name]
@@ -143,6 +145,17 @@
 # Destinations that skip the tunnels (address list, set by the trafx tool), kept.
 :local direct ""
 :foreach e in=[/container envs find where list=$envList and key="TRAFX_DIRECT"] do={ :set direct [/container envs get $e value] }
+# Exit of the entry without a location (set by "trafx oc exit", kept): not set
+# = the same as SOCKS5 (the tunnel above), "direct" = the router's own internet,
+# else a routing table.
+:local ocExit ""
+:foreach e in=[/container envs find where list=$envList and key="TRAFX_OC_EXIT"] do={ :set ocExit [/container envs get $e value] }
+:local ocTunnel $tunnel
+:if ($ocExit = "direct") do={ :set ocTunnel "" }
+:if ([:len $ocExit] > 0 and $ocExit != "direct") do={
+  :if ([:len [/routing table find where name=$ocExit]] = 0) do={ :error ("routing table " . $ocExit . " (exit of the entry without a location) not found; \$trafx oc exit <table|none|socks>") }
+  :set ocTunnel $ocExit
+}
 :if ([:typeof $tsOcPool] = "str" and [:len $tsOcPool] > 0) do={ :set ocPool $tsOcPool }
 :local ocHost ""
 :if ([:typeof $tsOcHost] = "str") do={ :set ocHost $tsOcHost }
@@ -324,7 +337,9 @@
       :error "port 80 is already forwarded by another NAT rule; Let's Encrypt needs it (or share it with Caddy)"
     }
   }
-  :put ("trafx-socks: ocserv on port " . $ocPort . ", pool " . $ocPool)
+  :local ocExitTxt $ocTunnel
+  :if ([:len $ocExitTxt] = 0) do={ :set ocExitTxt "direct" }
+  :put ("trafx-socks: ocserv on port " . $ocPort . ", pool " . $ocPool . ", exit " . $ocExitTxt)
   :if ($n > 0) do={ :put ("trafx-socks: locations " . $defName . ";" . $locEnv) }
   :if ($acme) do={
     :put ("trafx-socks: Let's Encrypt certificate for " . $ocHost)
@@ -397,8 +412,8 @@
     /ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$publicIP dst-port=80 to-addresses=$inIP to-ports=80 comment=$ocMark
   }
   /ip firewall nat add chain=srcnat action=masquerade src-address=$ocPool comment=$ocMark
-  :if ([:len $tunnel] > 0) do={
-    /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$tunnel passthrough=no src-address=$ocPool dst-address-type=!local comment=$ocMark
+  :if ([:len $ocTunnel] > 0) do={
+    /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$ocTunnel passthrough=no src-address=$ocPool dst-address-type=!local comment=$ocMark
   }
   /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$ocPool comment=$ocMark
   # One pool per location, out through its own routing table. (Guarded:
@@ -446,6 +461,7 @@
 /container envs add list=$envList key=UDP_ADVERTISE_IP value=$publicIP
 # Kept for re-installs and the trafx tool (the program does not read it).
 :if ([:len $direct] > 0) do={ /container envs add list=$envList key=TRAFX_DIRECT value=$direct }
+:if ($oc and [:len $ocExit] > 0) do={ /container envs add list=$envList key=TRAFX_OC_EXIT value=$ocExit }
 :if ([:len $tunnel] > 0) do={
   /container envs add list=$envList key=DNS value="1.1.1.1:53,8.8.8.8:53"
 }

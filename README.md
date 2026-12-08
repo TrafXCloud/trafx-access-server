@@ -384,6 +384,11 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | وضعیت همه چیز (برنامه، پنل، گواهی، up یا DOWN بودن هر لوکیشن) | `:global trafx; $trafx list` |
 | ترافیک SOCKS5 و ورودی بدون لوکیشن از یک تونل بیرون برود | `:global trafx; $trafx exit to-uk` |
 | برگشت به خروج مستقیم | `:global trafx; $trafx exit none` |
+| فقط SOCKS5 / HTTP / HTTPS از یک تونل؛ ورودی بدون لوکیشن خروجی خودش را نگه می‌دارد | `:global trafx; $trafx socks exit to-de` |
+| ورودی بدون لوکیشن مستقیم (از اینترنت خود روتر)، هر جا SOCKS5 برود | `:global trafx; $trafx oc exit none` |
+| ورودی بدون لوکیشن از یک تونل جدا | `:global trafx; $trafx oc exit to-uk` |
+| ورودی بدون لوکیشن دوباره مثل SOCKS5 | `:global trafx; $trafx oc exit socks` |
+| عوض کردن پورت پراکسی (پیش‌فرض 1080؛ کاربرها باید پورت را در برنامه عوض کنند) | `:global trafx; $trafx socks port 2080` |
 | HTTP پراکسی روی همان پورت 1080 | `:global trafx; $trafx http on` |
 | HTTPS پراکسی (دامنه و OpenConnect لازم است) | `:global trafx; $trafx https on` |
 | محدودیت سرعت پنل برای کاربرهای OpenConnect (مصرف منصفانه هم) | `:global trafx; $trafx oc speed on` |
@@ -431,7 +436,7 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | متغیر | کارش |
 |---|---|
 | `tsTunnel` | ترافیک کاربرها از این routing table بیرون برود |
-| `tsPort` | پورت پراکسی (پیش‌فرض 1080) |
+| `tsPort` | پورت پراکسی (پیش‌فرض 1080؛ نصب دوباره پورت فعلی را نگه می‌دارد) |
 | `tsPublicIP` | اگر آی‌پی عمومی خودکار درست تشخیص داده نشد |
 | `tsDisk` | دیسکی که ایمیج روی آن ذخیره شود |
 | `tsHttp` و `tsHttps` | HTTP و HTTPS پراکسی (`"yes"`) |
@@ -780,6 +785,8 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
    default; a speed change by the panel disconnects that user once, the reconnect gets the new speed).
    `$trafx direct IR` sends destinations in the router's address list IR out its own internet instead of the
    location tunnels (`$trafx direct none` to undo).
+   `$trafx socks exit <table|none>` moves only SOCKS5 / HTTP / HTTPS; `$trafx oc exit <table|none|socks>` gives the
+   entry without a location its own exit (kept after a re-install). `$trafx socks port <port>` changes the proxy port.
    `$trafx help` lists every command (exit, http/https, update, uninstall).
 3. **Linux:**
 

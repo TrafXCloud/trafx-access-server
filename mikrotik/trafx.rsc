@@ -129,6 +129,9 @@
     :put "\$trafx location default <name|none>      (the entry without a location; none = first location is the default)"
     :put "\$trafx direct <address-list|none>        (e.g. IR: Iranian sites skip the location tunnels and go direct)"
     :put "\$trafx exit <table|none>                  (where SOCKS5 users and the entry without a location go out)"
+    :put "\$trafx socks exit <table|none>            (SOCKS5 / HTTP / HTTPS only; the entry without a location keeps its exit)"
+    :put "\$trafx oc exit <table|none|socks>         (the entry without a location only; socks = as SOCKS5 again)"
+    :put "\$trafx socks port <port>                  (SOCKS5 / HTTP / HTTPS port on the router, default 1080)"
     :put "\$trafx http on|off    \$trafx https on|off (HTTP / HTTPS proxy on the SOCKS5 port)"
     :put "\$trafx update [image]                     (latest image, or the given one, e.g. ...:0.5.0-ocserv; settings kept)"
     :put "\$trafx uninstall [apply]                  (without apply only lists)"
@@ -160,6 +163,8 @@
   :local ocHost [$envGet "OCSERV_HOST"]
   :local acmeMail [$envGet "ACME_EMAIL"]
   :local hostMode ([$envGet "OCSERV_LOCATION_MODE"] = "host")
+  # exit of the entry without a location: "" = the same as SOCKS5, "direct", or a routing table
+  :local ocExitEnv [$envGet "TRAFX_OC_EXIT"]
   # locations: parallel arrays from OCSERV_LOCATIONS ("id:Name:pool;...") and
   # TRAFX_OC_LOCATIONS ("exit=Name;...", same order, written by install.rsc and this tool)
   :local lGid [:toarray ""]
@@ -221,6 +226,12 @@
         /ip firewall mangle unset $m dst-address-list
       }
     }
+    :return ""
+  }
+  # mark-routing rule of a source ($1 address or pool) to table $2 ("" = no rule: direct), comment $3
+  :local setExit do={
+    /ip firewall mangle remove [find where comment=$3 and action="mark-routing" and src-address=$1]
+    :if ([:len [:tostr $2]] > 0) do={ /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$2 passthrough=no src-address=$1 dst-address-type=!local comment=$3 }
     :return ""
   }
   # stop and start the container, waiting for each step; envs are read at start
@@ -307,7 +318,7 @@
       :if ([$isUp $t]) do={ :set u "up" }
       :set ex ($t . "  " . $u)
     }
-    :put ("exit: " . $ex)
+    :put ("exit: " . $ex . "  (SOCKS5 / HTTP / HTTPS: \$trafx socks exit <table|none>)")
     :local dl [$envGet "TRAFX_DIRECT"]
     :if ([:len $dl] > 0) do={
       :local dn [:len [/ip firewall address-list find where list=$dl]]
@@ -328,8 +339,30 @@
     :local dn [$envGet "OCSERV_DEFAULT_NAME"]
     :if ([:len $dn] = 0) do={ :set dn "Default" }
     :if ($nLoc = 0) do={ :set dn "(all users)" }
-    :put ("  " . $dn . "  pool " . $ocPool . "  (exit above)")
     :local warn false
+    :local st [$locTable $outIP]
+    :local dt [$locTable $ocPool]
+    :local dtx "direct"
+    :if ([:len $dt] > 0) do={
+      :set dtx ($dt . "  DOWN")
+      :if ([$isUp $dt]) do={ :set dtx ($dt . "  up") }
+    }
+    :if ([:len $ocExitEnv] = 0) do={
+      :put ("  " . $dn . "  exit " . $dtx . "  pool " . $ocPool . "  (as SOCKS5; own exit: \$trafx oc exit <table|none>)")
+      :if ($dt != $st) do={
+        :local sx $st
+        :if ([:len $sx] = 0) do={ :set sx "direct" }
+        :local kx $dt
+        :if ([:len $kx] = 0) do={ :set kx "none" }
+        :put ("  WARNING: " . $dn . " should go out like SOCKS5 (" . $sx . "); keep its exit: \$trafx oc exit " . $kx . ", or follow SOCKS5: \$trafx oc exit socks")
+        :set warn true
+      }
+    } else={
+      :put ("  " . $dn . "  exit " . $dtx . "  pool " . $ocPool . "  (own exit; as SOCKS5: \$trafx oc exit socks)")
+      :local want $ocExitEnv
+      :if ($want = "direct") do={ :set want "" }
+      :if ($dt != $want) do={ :put ("  WARNING: " . $dn . " should go out " . $ocExitEnv . "; fix: \$trafx oc exit " . $ocExitEnv); :set warn true }
+    }
     :if ($nLoc > 0) do={ :for i from=0 to=($nLoc - 1) do={
       :local p ($lPool->$i)
       :local t [$locTable $p]
@@ -512,25 +545,59 @@
     :return ""
   }
 
-  # ---- exit (tunnel of SOCKS5 users and of the entry without a location) ----
-  :if ($cmd = "exit") do={
+  # ---- exit (tunnel of SOCKS5 users, and of the entry without a location unless it has its own) ----
+  # "exit" sets both (the entry without a location only when it has no own exit: \$trafx oc exit);
+  # "socks exit" sets SOCKS5 / HTTP / HTTPS only.
+  :if ($cmd = "exit" || $cmd = "socks") do={
     :if (!$installed) do={ :error "trafx-socks is not installed" }
-    :if ([:len $sub] = 0) do={ :error "usage: \$trafx exit <table|none>   (/routing table print)" }
     :local vt $sub
+    :if ($cmd = "socks" && $sub = "port") do={
+      :local np [:tonum $a3]
+      :if ([:typeof $np] != "num" || $np < 1 || $np > 65535) do={ :error "usage: \$trafx socks port <1-65535>   (SOCKS5 / HTTP / HTTPS port)" }
+      :set np [:tostr $np]
+      :local rs [/ip firewall nat find where comment=$mark and chain=dstnat and to-ports="1080"]
+      :if ([:len $rs] = 0) do={ :error "the SOCKS5 port rules are missing; run \$trafx install apply" }
+      :local cur [:tostr [/ip firewall nat get [:pick $rs 0] dst-port]]
+      :if ($cur = $np) do={ :put ("SOCKS5 port is already " . $np); :return "" }
+      :if ($np = [$envGet "OCSERV_PORT"] || $np = "80" || $np = "3799") do={ :error ("port " . $np . " is used by trafx-socks itself") }
+      :foreach s in=[/ip service find where port=[:tonum $np] and !disabled] do={ :error ("router service " . [/ip service get $s name] . " uses port " . $np . "; move it first or pick another port") }
+      :foreach r in=[/ip firewall nat find where chain=dstnat and dst-port=$np and !(comment~"^trafx-socks")] do={ :error ("another dst-nat rule already uses port " . $np . " (/ip firewall nat print where dst-port=" . $np . ")") }
+      :foreach r in=$rs do={ /ip firewall nat set $r dst-port=$np }
+      :put ("SOCKS5 / HTTP / HTTPS port: " . $np . " (was " . $cur . "); users connect to " . $pubIP . ":" . $np . "; kept after a re-install")
+      :put "users with the old port in their app must change it; open the new port in any firewall in front of the router"
+      :return ""
+    }
+    :if ($cmd = "socks") do={
+      :if ($sub != "exit") do={ :error "usage: \$trafx socks exit <table|none>  |  \$trafx socks port <port>" }
+      :set vt $a3
+    }
+    :if ([:len $vt] = 0) do={ :error ("usage: \$trafx " . $cmd . " <table|none>   (/routing table print)") }
     :if ($vt = "none") do={ :set vt "" }
     :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt]] = 0) do={ :error ("routing table " . $vt . " not found (/routing table print)") }
     /ip firewall mangle remove [find where comment=$mark and action="mark-routing"]
-    /ip firewall mangle remove [find where comment=$ocMark and action="mark-routing" and src-address=$ocPool]
-    :if ([:len $vt] > 0) do={
-      /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$outIP dst-address-type=!local comment=$mark
-      :if ($oc) do={ /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$vt passthrough=no src-address=$ocPool dst-address-type=!local comment=$ocMark }
-      [$applyDirect [$envGet "TRAFX_DIRECT"]]
+    [$setExit $outIP $vt $mark]
+    :local vx $vt
+    :if ($vx = "") do={ :set vx "direct" }
+    :put ("exit of SOCKS5 / HTTP / HTTPS: " . $vx)
+    :if ($oc) do={
+      :local dn [$envGet "OCSERV_DEFAULT_NAME"]
+      :if ([:len $dn] = 0) do={ :set dn "the entry without a location" }
+      :if ($cmd = "exit" && [:len $ocExitEnv] = 0) do={
+        [$setExit $ocPool $vt $ocMark]
+        :put ("exit of " . $dn . " (OpenConnect, pool " . $ocPool . "): " . $vx)
+      } else={
+        :local ox [$locTable $ocPool]
+        :if ([:len $ox] = 0) do={ :set ox "direct" }
+        # it keeps its exit from now on, also after a re-install
+        :if ([:len $ocExitEnv] = 0) do={ [$envSet "TRAFX_OC_EXIT" $ox] }
+        :put ($dn . " (OpenConnect, pool " . $ocPool . ") keeps its own exit: " . $ox . "  (\$trafx oc exit <table|none|socks>)")
+      }
     }
+    [$applyDirect [$envGet "TRAFX_DIRECT"]]
     # with a tunnel the program asks public DNS (the router's DNS may answer with local addresses)
     :local dnsWant ""
     :if ([:len $vt] > 0) do={ :set dnsWant "1.1.1.1:53,8.8.8.8:53" }
     :local dnsHave [$envGet "DNS"]
-    :if ($vt = "") do={ :put "exit: direct" } else={ :put ("exit: " . $vt) }
     :if ($dnsHave != $dnsWant) do={ [$envSet "DNS" $dnsWant]; [$restart] }
     :return ""
   }
@@ -625,7 +692,31 @@
       [$restart]
       :return ""
     }
-    :if ($sub != "apply") do={ :error "usage: \$trafx oc apply <host> <email> [group|host]   (or without host and email: self-signed certificate)" }
+    :if ($sub = "exit") do={
+      :if (!$oc) do={ :error "OpenConnect is off: \$trafx oc apply <host> <email> [group|host]" }
+      :if ([:len $a3] = 0) do={ :error "usage: \$trafx oc exit <table|none|socks>   (exit of the entry without a location; socks = the same as SOCKS5)" }
+      :local dn [$envGet "OCSERV_DEFAULT_NAME"]
+      :if ([:len $dn] = 0) do={ :set dn "the entry without a location" }
+      :local vt $a3
+      :if ($a3 = "socks") do={
+        :set vt [$locTable $outIP]
+        [$envSet "TRAFX_OC_EXIT" ""]
+      } else={
+        :if ($vt = "none" || $vt = "direct") do={ :set vt "" }
+        :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt]] = 0) do={ :error ("routing table " . $vt . " not found (/routing table print)") }
+        :local ev $vt
+        :if ([:len $ev] = 0) do={ :set ev "direct" }
+        [$envSet "TRAFX_OC_EXIT" $ev]
+      }
+      [$setExit $ocPool $vt $ocMark]
+      [$applyDirect [$envGet "TRAFX_DIRECT"]]
+      :local vx $vt
+      :if ([:len $vx] = 0) do={ :set vx "direct" }
+      :if ($a3 = "socks") do={ :set vx ($vx . " (as SOCKS5)") }
+      :put ("exit of " . $dn . " (OpenConnect, pool " . $ocPool . "): " . $vx . "; kept after a re-install")
+      :return ""
+    }
+    :if ($sub != "apply") do={ :error "usage: \$trafx oc apply|exit|mode|speed ...   (\$trafx help)" }
     :if ([:len $a5] > 0 && $a5 != "group" && $a5 != "host") do={ :error "the mode is group or host" }
     :if ($a5 = "host" && [:len $a3] = 0) do={ :error "host mode needs a host name and an email" }
     :if ([:len $a3] > 0 && [:len $a4] = 0) do={ :error "Let's Encrypt needs an email: \$trafx oc apply <host> <email>" }
