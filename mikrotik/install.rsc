@@ -10,9 +10,10 @@
 #   :global tsDisk "disk1"              (optional: detected)
 #   :global tsPort "1080"               (optional)
 #   :global tsHttp "yes"                (optional: HTTP proxy on the same port, same accounts)
-#   :global tsHttps "yes"               (optional: HTTPS proxy (TLS) on the same port; uses the
-#                                       Let's Encrypt certificate, so needs tsOcserv + tsOcHost + tsOcEmail;
-#                                       clients connect to the host name, not the IP)
+#   :global tsHttps "yes"               (optional: HTTPS proxy (TLS) on the same port; needs tsOcHost + tsOcEmail
+#                                       for its Let's Encrypt certificate (its own host name:
+#                                       "trafx https on"); clients connect to the host name, not the IP)
+#   :global tsSocks "no"                (optional: no SOCKS5 / HTTP / HTTPS proxy, e.g. only ocserv; default: keep, else yes)
 #
 # ocserv (OpenConnect / AnyConnect) in the same container, same panel NAS,
 # (optional):
@@ -48,6 +49,7 @@
 :global tsPort
 :global tsHttp
 :global tsHttps
+:global tsSocks
 :global tsOcserv
 :global tsOcHost
 :global tsOcEmail
@@ -74,10 +76,11 @@
 :local inIP "172.31.250.2"
 :local outIP "172.31.250.3"
 :local image "ghcr.io/trafxcloud/trafx-access-server:latest"
-:local ocImage "ghcr.io/trafxcloud/trafx-access-server:ocserv"
+:local ocImage "ghcr.io/trafxcloud/trafx-access-server:0.7.0-rc.2-ocserv"
 :local mountList "MOUNT_TRAFX_SOCKS"
 :local ocMark "trafx-socks ocserv"
 :local ikMark "trafx-socks ikev2"
+:local certMark "trafx-socks cert"
 
 # Re-install: panel and secret not given are taken from the
 # existing settings, so they need not be typed again.
@@ -94,6 +97,8 @@
 :if ([:typeof $tsOcserv] != "str" and [:len [/container envs find where list=$envList and key="OCSERV_ENABLED" and value="1"]] > 0) do={
   :set tsOcserv "yes"
 }
+:local oc false
+:if ([:typeof $tsOcserv] = "str" and ($tsOcserv = "yes" or $tsOcserv = "1" or $tsOcserv = "true")) do={ :set oc true }
 :if ([:typeof $tsHttp] != "str" and [:len [/container envs find where list=$envList and key="HTTP_ENABLED" and value="1"]] > 0) do={
   :set tsHttp "yes"
 }
@@ -106,7 +111,7 @@
 :if (([:typeof $tsOcEmail] != "str" or [:len $tsOcEmail] = 0) and [:len [/container envs find where list=$envList and key="ACME_EMAIL"]] > 0) do={
   :set tsOcEmail [/container envs get [:pick [/container envs find where list=$envList and key="ACME_EMAIL"] 0] value]
 }
-:if ([:typeof $tsOcLocations] != "str" and [:len [/container envs find where list=$envList and key="TRAFX_OC_LOCATIONS"]] > 0) do={
+:if ($oc and [:typeof $tsOcLocations] != "str" and [:len [/container envs find where list=$envList and key="TRAFX_OC_LOCATIONS"]] > 0) do={
   :set tsOcLocations [/container envs get [:pick [/container envs find where list=$envList and key="TRAFX_OC_LOCATIONS"] 0] value]
 }
 :if ([:typeof $tsOcProfile] != "str" and [:len [/container envs find where list=$envList and key="OCSERV_PROFILE" and value="0"]] > 0) do={
@@ -134,8 +139,6 @@
 :if ($arch != "x86_64" and $arch != "arm64" and $arch != "arm") do={ :error ("unsupported architecture " . $arch . " (x86_64, arm64, arm)") }
 
 # ocserv options.
-:local oc false
-:if ([:typeof $tsOcserv] = "str" and ($tsOcserv = "yes" or $tsOcserv = "1" or $tsOcserv = "true")) do={ :set oc true }
 :local ocPort "443"
 :local ocPool "10.20.0.0/16"
 # A re-install keeps the port and pool in use unless told otherwise: a new
@@ -159,9 +162,11 @@
 }
 :if ([:typeof $tsOcPool] = "str" and [:len $tsOcPool] > 0) do={ :set ocPool $tsOcPool }
 # IKEv2 (turned on and off by "trafx ikev2", kept).
+:local ik false
 :local ikPool ""
 :local ikTunnel ""
-:if ($oc and [:len [/container envs find where list=$envList and key="IKEV2_ENABLED" and value="1"]] > 0) do={
+:if ([:len [/container envs find where list=$envList and key="IKEV2_ENABLED" and value="1"]] > 0) do={
+  :set ik true
   :foreach e in=[/container envs find where list=$envList and key="IKEV2_POOL"] do={ :set ikPool [/container envs get $e value] }
   :foreach e in=[/container envs find where list=$envList and key="TRAFX_IKEV2_EXIT"] do={ :set ikTunnel [/container envs get $e value] }
   :if ($ikTunnel = "direct") do={ :set ikTunnel "" }
@@ -176,7 +181,20 @@
 :if ([:typeof $tsHttp] = "str" and ($tsHttp = "yes" or $tsHttp = "1" or $tsHttp = "true")) do={ :set http true }
 :local https false
 :if ([:typeof $tsHttps] = "str" and ($tsHttps = "yes" or $tsHttps = "1" or $tsHttps = "true")) do={ :set https true }
-:if ($https and !$acme) do={ :error "tsHttps needs the Let's Encrypt certificate: set tsOcserv \"yes\", tsOcHost and tsOcEmail" }
+# SOCKS5 with HTTP / HTTPS (turned on and off by "trafx socks", kept).
+:local socks ([:len [/container envs find where list=$envList and key="SOCKS_ENABLED" and value="0"]] = 0)
+:if ([:typeof $tsSocks] = "str" and [:len $tsSocks] > 0) do={ :set socks (!($tsSocks = "no" or $tsSocks = "0" or $tsSocks = "false" or $tsSocks = "off")) }
+:if (!$socks and !$oc and !$ik) do={ :error "nothing to run: SOCKS5, ocserv and IKEv2 are all off" }
+# HTTP and HTTPS are on the SOCKS5 port ("trafx socks on" turns them on again).
+:if (!$socks) do={ :set http false; :set https false }
+:local httpsHost ""
+:foreach e in=[/container envs find where list=$envList and key="HTTPS_HOST"] do={ :set httpsHost [/container envs get $e value] }
+:if ($https and ([:len $ocEmail] = 0 or ([:len $httpsHost] = 0 and [:len $ocHost] = 0))) do={ :error "tsHttps needs a Let's Encrypt certificate: set tsOcHost and tsOcEmail" }
+# The image with ocserv, strongSwan and Let's Encrypt; SOCKS5 / HTTP alone need only the small one.
+:local full ($oc or $ik or $https)
+# Port 80 (Let's Encrypt): for whichever service has a certificate, and for xui when it shares ours.
+:local xuiCert ([:len [/container envs find where list=$envList and key="OCSERV_VHOST_XUI"]] > 0)
+:local cert80 ($full and [:len $ocEmail] > 0 and ($acme or $ik or $https or $xuiCert))
 
 # Locations: "exit=Name;exit=Name". The exit is a routing table, or a
 # point-to-point tunnel interface (then a table "trafx-oc-<id>" with a default
@@ -301,8 +319,18 @@
 :if ($n > 0 and !$oc) do={ :error "tsOcLocations needs :global tsOcserv \"yes\"" }
 :if ($oc and [:len $ocHost] > 0 and [:len $ocEmail] = 0) do={ :error "tsOcHost needs tsOcEmail for the Let's Encrypt certificate" }
 
-# Public IP: given, or the address on the interface of the main default route.
+# Public IP: given, else the one in use from before while the router still has
+# it, else the address on the interface of the main default route.
 :local publicIP ""
+:if ([:typeof $tsPublicIP] != "str" or [:len $tsPublicIP] = 0) do={
+  :foreach e in=[/container envs find where list=$envList and key="NAS_IP"] do={
+    :local was [/container envs get $e value]
+    :foreach a in=[/ip address find where !disabled] do={
+      :local ad [:tostr [/ip address get $a address]]
+      :if ([:pick $ad 0 [:find $ad "/"]] = $was) do={ :set tsPublicIP $was }
+    }
+  }
+}
 :if ([:typeof $tsPublicIP] = "str" and [:len $tsPublicIP] > 0) do={
   :set publicIP $tsPublicIP
 } else={
@@ -327,8 +355,16 @@
 }
 :put ("trafx-socks: public IP " . $publicIP . ", panel " . $tsPanel . ", tunnel " . $tunnel . ", disk " . $disk)
 
-# ocserv ports must be free on the router: stop here, before any change,
-# rather than take a port from a service the operator may be using.
+# The ports must be free on the router: stop here, before any change, rather
+# than take a port from a service the operator may be using.
+:if ($cert80) do={
+  :foreach s in=[/ip service find where !disabled and !dynamic and port=80] do={
+    :error ("router service " . [/ip service get $s name] . " uses port 80, which Let's Encrypt needs; move it first, e.g. /ip service set " . [/ip service get $s name] . " port=8080")
+  }
+  :if ([:len [/ip firewall nat find where chain=dstnat and dst-port="80" and !(comment~"^trafx-socks")]] > 0) do={
+    :error "port 80 is already forwarded by another NAT rule; Let's Encrypt needs it (or share it with Caddy)"
+  }
+}
 :if ($oc) do={
   :foreach s in=[/ip service find where !disabled and !dynamic and port=[:tonum $ocPort]] do={
     :error ("router service " . [/ip service get $s name] . " uses port " . $ocPort . "; move it first, e.g. /ip service set " . [/ip service get $s name] . " port=8443")
@@ -338,14 +374,6 @@
   }
   :if ([:len [/ip firewall nat find where chain=dstnat and dst-port=$ocPort and !(comment~"^trafx-socks")]] > 0) do={
     :error ("port " . $ocPort . " is already forwarded by another NAT rule")
-  }
-  :if ($acme) do={
-    :foreach s in=[/ip service find where !disabled and !dynamic and port=80] do={
-      :error ("router service " . [/ip service get $s name] . " uses port 80, which Let's Encrypt needs; move it first, e.g. /ip service set " . [/ip service get $s name] . " port=8080")
-    }
-    :if ([:len [/ip firewall nat find where chain=dstnat and dst-port="80" and !(comment~"^trafx-socks")]] > 0) do={
-      :error "port 80 is already forwarded by another NAT rule; Let's Encrypt needs it (or share it with Caddy)"
-    }
   }
   :local ocExitTxt $ocTunnel
   :if ([:len $ocExitTxt] = 0) do={ :set ocExitTxt "direct" }
@@ -401,8 +429,11 @@
 :local first [:pick [/ip firewall nat find] 0]
 :if ($first != $keep) do={ /ip firewall nat move $keep destination=$first }
 /ip firewall nat add chain=srcnat action=masquerade src-address=$net comment=$mark
-/ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$publicIP dst-port=$port to-addresses=$inIP to-ports=1080 comment=$mark
-/ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=$port to-addresses=$inIP to-ports=1080 comment=$mark
+# (with SOCKS5 off the two rules stay, disabled, and remember the port)
+:local noSocks "no"
+:if (!$socks) do={ :set noSocks "yes" }
+/ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$publicIP dst-port=$port to-addresses=$inIP to-ports=1080 disabled=$noSocks comment=$mark
+/ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=$port to-addresses=$inIP to-ports=1080 disabled=$noSocks comment=$mark
 /ip firewall nat add chain=dstnat action=dst-nat protocol=udp src-address=$tsPanel dst-address=$publicIP dst-port=3799 to-addresses=$inIP to-ports=3799 comment=$mark
 :if ([:len $tunnel] > 0) do={
   /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$tunnel passthrough=no src-address=$outIP dst-address-type=!local comment=$mark
@@ -411,6 +442,10 @@
 # leaving the container, or large packets stall and downloads crawl.
 /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$net comment=$mark
 
+:if ($cert80) do={
+  /ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$publicIP dst-port=80 to-addresses=$inIP to-ports=80 comment=$certMark
+}
+
 # ocserv: users get addresses from the pool inside the container; the router
 # routes the pool to it, NATs it out (through the tunnel, like SOCKS users,
 # when there is one) and forwards the ports.
@@ -418,9 +453,6 @@
   /ip route add dst-address=$ocPool gateway=$inIP comment=$ocMark
   /ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$publicIP dst-port=$ocPort to-addresses=$inIP to-ports=$ocPort comment=$ocMark
   /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=$ocPort to-addresses=$inIP to-ports=$ocPort comment=$ocMark
-  :if ($acme) do={
-    /ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$publicIP dst-port=80 to-addresses=$inIP to-ports=80 comment=$ocMark
-  }
   /ip firewall nat add chain=srcnat action=masquerade src-address=$ocPool comment=$ocMark
   :if ([:len $ocTunnel] > 0) do={
     /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$ocTunnel passthrough=no src-address=$ocPool dst-address-type=!local comment=$ocMark
@@ -444,7 +476,7 @@
 }
 
 # IKEv2: like ocserv, with UDP 500 and 4500 (as "trafx ikev2 apply").
-:if ([:len $ikPool] > 0) do={
+:if ($ik) do={
   /ip route add dst-address=$ikPool gateway=$inIP comment=$ikMark
   /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=500 to-addresses=$inIP to-ports=500 comment=$ikMark
   /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=4500 to-addresses=$inIP to-ports=4500 comment=$ikMark
@@ -465,11 +497,16 @@
 
 # ---- settings for the program ----
 # Host names per location (OCSERV_VHOST_*, set by the trafx tool or by hand)
-# the location mode, the speed limit and IKEv2 are kept, with ocserv; tsOcMode and
-# tsOcSpeed change them.
+# the location mode, the speed limit, IKEv2 and the certificate settings are kept;
+# tsOcMode and tsOcSpeed change them. With ocserv off all its settings wait
+# there for "trafx oc apply".
+:local keepRe "^(OCSERV_(VHOST_|LOCATION_MODE|SPEED_LIMIT)|IKEV2_|TRAFX_IKEV2_|ACME_SEPARATE|ACME_STAGING|ACME_SERVER|HTTPS_HOST|TRAFX_HTTPS?)"
+:if (!$oc) do={ :set keepRe "^(OCSERV_|TRAFX_OC_|IKEV2_|TRAFX_IKEV2_|ACME_SEPARATE|ACME_STAGING|ACME_SERVER|HTTPS_HOST|TRAFX_HTTPS?)" }
+# A certificate for each host name, unless one for all is in use from before.
+:local sepNew ([:len $ocEmail] > 0 and [:len [/container envs find where list=$envList and key~"^ACME_(EMAIL|SEPARATE)\$"]] = 0)
 :local vhKeys [:toarray ""]
 :local vhVals [:toarray ""]
-:foreach e in=[/container envs find where list=$envList and key~"^(OCSERV_(VHOST_|LOCATION_MODE|SPEED_LIMIT)|IKEV2_|TRAFX_IKEV2_)"] do={
+:foreach e in=[/container envs find where list=$envList and key~$keepRe and key!="OCSERV_ENABLED"] do={
   :set vhKeys ($vhKeys, [/container envs get $e key])
   :set vhVals ($vhVals, [/container envs get $e value])
 }
@@ -490,8 +527,20 @@
 }
 :if ($http) do={ /container envs add list=$envList key=HTTP_ENABLED value="1" }
 :if ($https) do={ /container envs add list=$envList key=HTTPS_ENABLED value="1" }
+:if (!$socks) do={ /container envs add list=$envList key=SOCKS_ENABLED value="0" }
+:if ([:len $ocEmail] > 0) do={ /container envs add list=$envList key=ACME_EMAIL value=$ocEmail }
+:if ($sepNew) do={ /container envs add list=$envList key=ACME_SEPARATE value="1" }
+:if ($https and !$oc and [:len $httpsHost] = 0) do={ /container envs add list=$envList key=HTTPS_HOST value=$ocHost }
+:if ([:len $vhKeys] > 0) do={ :for k from=0 to=([:len $vhKeys] - 1) do={
+  :local vk ($vhKeys->$k)
+  :if (($vk != "OCSERV_LOCATION_MODE" or [:len $ocMode] = 0) and ($vk != "OCSERV_SPEED_LIMIT" or [:len $ocSpeed] = 0)) do={
+    /container envs add list=$envList key=$vk value=($vhVals->$k)
+  }
+} }
+:if ($full) do={ /container envs add list=$envList key=NAS_IDENTIFIER value="socks" }
+# the image with ocserv starts it unless told not to
+:if (!$oc) do={ /container envs add list=$envList key=OCSERV_ENABLED value="0" }
 :if ($oc) do={
-  /container envs add list=$envList key=NAS_IDENTIFIER value="socks"
   /container envs add list=$envList key=OCSERV_ENABLED value="1"
   /container envs add list=$envList key=OCSERV_NAS_ID value="ocserv"
   /container envs add list=$envList key=OCSERV_PORT value=$ocPort
@@ -500,7 +549,6 @@
   /container envs add list=$envList key=OCSERV_MTU value="1380"
   :if ($acme) do={
     /container envs add list=$envList key=OCSERV_HOST value=$ocHost
-    /container envs add list=$envList key=ACME_EMAIL value=$ocEmail
   }
   :if ($n > 0) do={
     /container envs add list=$envList key=OCSERV_LOCATIONS value=$locEnv
@@ -511,14 +559,10 @@
     # Kept for re-installs only (the program does not read it).
     /container envs add list=$envList key=TRAFX_OC_LOCATIONS value=$locSpec
   }
-  :if ([:len $vhKeys] > 0) do={ :for k from=0 to=([:len $vhKeys] - 1) do={
-    :local vk ($vhKeys->$k)
-    :if (($vk != "OCSERV_LOCATION_MODE" or [:len $ocMode] = 0) and ($vk != "OCSERV_SPEED_LIMIT" or [:len $ocSpeed] = 0)) do={
-      /container envs add list=$envList key=$vk value=($vhVals->$k)
-    }
-  } }
   :if ($ocMode = "host") do={ /container envs add list=$envList key=OCSERV_LOCATION_MODE value="host" }
   :if ($ocSpeed = "1") do={ /container envs add list=$envList key=OCSERV_SPEED_LIMIT value="1" }
+}
+:if ($full) do={
   # /data keeps the certificate and the acme.sh account across updates
   # (Let's Encrypt allows 5 identical certificates a week).
   :if ([:len [/container mounts find where list=$mountList]] = 0) do={
@@ -537,13 +581,13 @@
 }
 :local rootDir ($disk . "containers/trafx-socks")
 :if ([:len $imgFile] > 0) do={
-  :if ($oc) do={
+  :if ($full) do={
     /container add file=$imgFile interface=$vethName envlists=$envList mountlists=$mountList root-dir=$rootDir name=$ctName start-on-boot=yes restart-policy=on-failure stop-time=30s logging=yes
   } else={
     /container add file=$imgFile interface=$vethName envlists=$envList root-dir=$rootDir name=$ctName start-on-boot=yes restart-policy=on-failure stop-time=30s logging=yes
   }
 } else={
-  :if ($oc) do={
+  :if ($full) do={
     /container add remote-image=$image interface=$vethName envlists=$envList mountlists=$mountList root-dir=$rootDir name=$ctName start-on-boot=yes restart-policy=on-failure stop-time=30s logging=yes
   } else={
     /container add remote-image=$image interface=$vethName envlists=$envList root-dir=$rootDir name=$ctName start-on-boot=yes restart-policy=on-failure stop-time=30s logging=yes
@@ -563,12 +607,17 @@
 }
 
 # The secret is in the container settings now; drop the globals.
-/system script environment remove [find where name~"^ts(Panel|Secret|License|Tunnel|PublicIP|Disk|Port|Http|Https|Ocserv|OcHost|OcEmail|OcPort|OcPool|OcLocations|OcDefaultName|OcProfile|OcMode|OcSpeed|ImageFile)\$"]
+/system script environment remove [find where name~"^ts(Panel|Secret|License|Tunnel|PublicIP|Disk|Port|Socks|Http|Https|Ocserv|OcHost|OcEmail|OcPort|OcPool|OcLocations|OcDefaultName|OcProfile|OcMode|OcSpeed|ImageFile)\$"]
 
 :if ($running) do={
-  :put ("trafx-socks: running. SOCKS5 " . $publicIP . ":" . $port . " (TCP+UDP). Log: /log print where message~\"trafx\"")
-  :if ($http) do={ :put ("trafx-socks: HTTP proxy " . $publicIP . ":" . $port) }
-  :if ($https) do={ :put ("trafx-socks: HTTPS proxy " . $ocHost . ":" . $port) }
+  :put "trafx-socks: running. Log: /log print where message~\"trafx\""
+  :if ($socks) do={
+    :put ("trafx-socks: SOCKS5 " . $publicIP . ":" . $port . " (TCP+UDP)")
+    :if ($http) do={ :put ("trafx-socks: HTTP proxy " . $publicIP . ":" . $port) }
+    :if ([:len $httpsHost] = 0) do={ :set httpsHost $ocHost }
+    :if ($https) do={ :put ("trafx-socks: HTTPS proxy " . $httpsHost . ":" . $port) }
+  }
+  :if ($ik) do={ :foreach e in=[/container envs find where list=$envList and key="IKEV2_HOST"] do={ :put ("trafx-socks: IKEv2 " . [/container envs get $e value]) } }
   :if ($oc) do={
     :local ocAddr $publicIP
     :if ([:len $ocHost] > 0) do={ :set ocAddr $ocHost }

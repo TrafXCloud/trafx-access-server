@@ -18,10 +18,11 @@
   :local mark "trafx-socks"
   :local ocMark "trafx-socks ocserv"
   :local ikMark "trafx-socks ikev2"
+  :local certMark "trafx-socks cert"
   :local envList "ENV_TRAFX_SOCKS"
   :local inIP "172.31.250.2"
   :local outIP "172.31.250.3"
-  :local repo "https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik"
+  :local repo "https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/ikev2-test/mikrotik"
   :local maxLoc 10
 
   # args typed in the console arrive as num/ip types; keep everything as strings
@@ -118,15 +119,21 @@
     :put "\$trafx list                               (status: proxy, OpenConnect, locations, host names)"
     :put "\$trafx install <panel-ip> <secret>        (checklist only, changes nothing)"
     :put "\$trafx install apply <panel-ip> <secret>  (SOCKS5 on port 1080; the secret of the NAS in the panel)"
+    :put "each service on its own, settings are kept while it is off:"
+    :put "\$trafx socks on|off                       (SOCKS5 with HTTP / HTTPS)"
     :put "\$trafx oc apply <host> <email> [group|host] (OpenConnect / AnyConnect, Let's Encrypt certificate for <host>)"
-    :put "\$trafx oc apply                           (OpenConnect with a self-signed certificate)"
+    :put "\$trafx oc apply                           (OpenConnect with its last settings, else a self-signed certificate)"
+    :put "\$trafx oc off"
+    :put "\$trafx ikev2 apply <host> [email]         (IKEv2 for the phone's / Windows' own VPN; the router's own IKEv2 /"
+    :put "                                          IPsec and L2TP-with-IPsec must be off; the email is for Let's Encrypt)"
+    :put "\$trafx ikev2 off"
+    :put "more settings:"
+    :put "\$trafx cert separate|shared               (separate: a certificate for each host name; shared: one with all names)"
     :put "\$trafx oc mode group|host                 (group: locations in the AnyConnect Group menu, host name optional;"
     :put "                                          host: no menu, each location only by its own host name)"
     :put "\$trafx oc speed on|off                    (on: each user gets the panel's speed, fair use too; when the panel"
     :put "                                          changes a user's speed, that user is disconnected once)"
-    :put "\$trafx ikev2 apply <host>                 (IKEv2 for the phone's / Windows' own VPN; needs OpenConnect on, and the"
-    :put "                                          router's own IKEv2 / IPsec and L2TP-with-IPsec off)"
-    :put "\$trafx ikev2 exit <table|none>            (where IKEv2 users go out)    \$trafx ikev2 off"
+    :put "\$trafx ikev2 exit <table|none>            (where IKEv2 users go out)"
     :put "\$trafx location add <exit> <name> [host]  (exit = routing table or tunnel interface; host e.g. de-oc.example.com)"
     :put "\$trafx location del <id>"
     :put "\$trafx location host <id> <host|none>    (users who connect to the host get this location directly)"
@@ -136,10 +143,11 @@
     :put "\$trafx socks exit <table|none>            (SOCKS5 / HTTP / HTTPS only; the entry without a location keeps its exit)"
     :put "\$trafx oc exit <table|none|socks>         (the entry without a location only; socks = as SOCKS5 again)"
     :put "\$trafx socks port <port>                  (SOCKS5 / HTTP / HTTPS port on the router, default 1080)"
-    :put "\$trafx http on|off    \$trafx https on|off (HTTP / HTTPS proxy on the SOCKS5 port)"
+    :put "\$trafx http on|off                        (HTTP proxy on the SOCKS5 port)"
+    :put "\$trafx https on [host] [email] | off      (HTTPS proxy on the SOCKS5 port; without a host, the OpenConnect one)"
     :put "\$trafx update [image]                     (latest image, or the given one, e.g. ...:0.5.0-ocserv; settings kept)"
     :put "\$trafx uninstall [apply]                  (without apply only lists)"
-    :put "location add/del/host, oc mode/speed, http and https restart the program: connected users reconnect in a few seconds"
+    :put "turning a service on or off, location add/del/host, oc mode/speed, cert, http and https restart the program: connected users reconnect in a few seconds"
     :return ""
   }
 
@@ -165,6 +173,11 @@
   :local ocPool [$envGet "OCSERV_POOL"]
   :if ([:len $ocPool] = 0) do={ :set ocPool "10.20.0.0/16" }
   :local ik ([$envGet "IKEV2_ENABLED"] = "1")
+  :local socksOn ([$envGet "SOCKS_ENABLED"] != "0")
+  :local httpsOn ([$envGet "HTTPS_ENABLED"] = "1")
+  # the image with ocserv, strongSwan and Let's Encrypt is installed (SOCKS5 alone has a small one)
+  :local full ($oc || $ik || $httpsOn)
+  :local sep ([$envGet "ACME_SEPARATE"] = "1")
   :local ikPool [$envGet "IKEV2_POOL"]
   :local ocHost [$envGet "OCSERV_HOST"]
   :local acmeMail [$envGet "ACME_EMAIL"]
@@ -298,6 +311,33 @@
     :return ""
   }
 
+  # port 80 for Let's Encrypt: "" when it is ours or free, else what has it
+  :local check80 do={
+    :if ([:len [/ip firewall nat find where chain=dstnat and dst-port="80" and comment~"^trafx-socks"]] > 0) do={ :return "" }
+    :foreach s in=[/ip service find where port=80 and !disabled and !dynamic] do={ :return ("router service " . [/ip service get $s name] . " uses port 80, which Let's Encrypt needs; move it first, e.g. /ip service set " . [/ip service get $s name] . " port=8080") }
+    :if ([:len [/ip firewall nat find where chain=dstnat and dst-port="80" and !disabled]] > 0) do={ :return "port 80 is already forwarded by another NAT rule; Let's Encrypt needs it" }
+    :return ""
+  }
+  # adds or removes the port 80 rule ($1 router address, $2 container, $3 comment) as the
+  # settings need it: a service with a certificate, or xui sharing ours (as install.rsc)
+  :local set80 do={
+    :local env do={
+      :local r ""
+      :foreach e in=[/container envs find where list="ENV_TRAFX_SOCKS" and key=$1] do={ :set r [/container envs get $e value] }
+      :return $r
+    }
+    :local need false
+    :if ([:len [$env "ACME_EMAIL"]] > 0) do={
+      :if ([$env "OCSERV_ENABLED"] = "1" && [:len [$env "OCSERV_HOST"]] > 0) do={ :set need true }
+      :if ([$env "IKEV2_ENABLED"] = "1" || [$env "HTTPS_ENABLED"] = "1" || [:len [$env "OCSERV_VHOST_XUI"]] > 0) do={ :set need true }
+    }
+    :local rs [/ip firewall nat find where chain=dstnat and dst-port="80" and comment~"^trafx-socks"]
+    :if (!$need) do={ /ip firewall nat remove $rs }
+    :if ($need && [:len $rs] = 0) do={ /ip firewall nat add chain=dstnat action=dst-nat protocol=tcp dst-address=$1 dst-port=80 to-addresses=$2 to-ports=80 comment=$3 }
+    :return ""
+  }
+  :local badMail do={ :return ([:typeof [:find [:tostr $1] "@"]] = "nil" || [:typeof [:find [:tostr $1] "."]] = "nil") }
+
   # ---- list ----
   :if ($cmd = "list") do={
     :if (!$installed) do={ :put "trafx-socks is not installed: \$trafx install <panel-ip> <secret>"; :return "" }
@@ -316,7 +356,8 @@
     :local px "SOCKS5"
     :if ([$envGet "HTTP_ENABLED"] = "1") do={ :set px ($px . " + HTTP") }
     :if ([$envGet "HTTPS_ENABLED"] = "1") do={ :set px ($px . " + HTTPS") }
-    :put ("proxy: " . $px . " on " . $pubIP . ":" . $sp)
+    :if ($httpsOn && [:len [$envGet "HTTPS_HOST"]] > 0) do={ :set px ($px . " (HTTPS host " . [$envGet "HTTPS_HOST"] . ")") }
+    :if ($socksOn) do={ :put ("proxy: " . $px . " on " . $pubIP . ":" . $sp) } else={ :put "proxy: SOCKS5 / HTTP / HTTPS off  (\$trafx socks on)" }
     :local ex "direct (router's own internet)"
     :foreach m in=[/ip firewall mangle find where comment=$mark and action="mark-routing"] do={
       :local t [/ip firewall mangle get $m new-routing-mark]
@@ -324,22 +365,32 @@
       :if ([$isUp $t]) do={ :set u "up" }
       :set ex ($t . "  " . $u)
     }
-    :put ("exit: " . $ex . "  (SOCKS5 / HTTP / HTTPS: \$trafx socks exit <table|none>)")
+    :if ($socksOn) do={ :put ("exit: " . $ex . "  (SOCKS5 / HTTP / HTTPS: \$trafx socks exit <table|none>)") }
     :local dl [$envGet "TRAFX_DIRECT"]
     :if ([:len $dl] > 0) do={
       :local dn [:len [/ip firewall address-list find where list=$dl]]
       :put ("direct: destinations in address list " . $dl . " (" . $dn . " entries) skip the tunnels  (\$trafx direct none)")
       :if ($dn = 0) do={ :put ("  WARNING: address list " . $dl . " is empty: everything goes to the tunnels") }
     } else={ :put "direct: off, all traffic of a location goes out its tunnel  (\$trafx direct <address-list>)" }
-    :if (!$oc) do={ :put "OpenConnect: off  (\$trafx oc apply <host> <email>)"; :return "" }
-    :local cert "self-signed"
-    :if ([:len $acmeMail] > 0) do={
-      :set cert "Let's Encrypt"
-      :foreach l in=[/log find where message~"certificate (ok|FAILED|for:)"] do={ :set cert ("Let's Encrypt, last log: " . [/log get $l message]) }
+    :if ([:len $acmeMail] > 0 && $full) do={
+      :local cl ""
+      :foreach l in=[/log find where message~"== certificate (ok|FAILED|for:)"] do={ :set cl ("; last log: " . [/log get $l message]) }
+      :if ($sep) do={ :put ("certificates: Let's Encrypt, one for each host name" . $cl) } else={ :put ("certificate: Let's Encrypt, one with all host names  (\$trafx cert separate)" . $cl) }
     }
+    :if ($ik) do={
+      :local ikx [$locTable $ikPool]
+      :if ([:len $ikx] = 0) do={ :set ikx "direct" } else={ :if ([$isUp $ikx]) do={ :set ikx ($ikx . "  up") } else={ :set ikx ($ikx . "  DOWN") } }
+      :put ("IKEv2: " . [$envGet "IKEV2_HOST"] . " (UDP 500, 4500)  exit " . $ikx . "  pool " . $ikPool)
+    } else={ :put "IKEv2: off  (\$trafx ikev2 apply <host> [email])" }
+    :if (!$oc) do={
+      :if ($nLoc > 0) do={ :put ("OpenConnect: off, its settings and " . $nLoc . " locations are kept  (\$trafx oc apply)") } else={ :put "OpenConnect: off  (\$trafx oc apply <host> <email>)" }
+      :return ""
+    }
+    :local cert "self-signed certificate"
+    :if ([:len $acmeMail] > 0 && [:len $ocHost] > 0) do={ :set cert "Let's Encrypt" }
     :local hn $pubIP
     :if ([:len $ocHost] > 0) do={ :set hn $ocHost }
-    :put ("OpenConnect: " . $hn . ":" . [$envGet "OCSERV_PORT"] . "  certificate: " . $cert)
+    :put ("OpenConnect: " . $hn . ":" . [$envGet "OCSERV_PORT"] . "  " . $cert)
     :if ($hostMode) do={ :put "locations: by host name only (no Group menu)  (\$trafx oc mode group)" } else={ :put "locations: Group menu, host names optional  (\$trafx oc mode host)" }
     :if ([$envGet "OCSERV_SPEED_LIMIT"] = "1") do={ :put "speed limit: on, panel's speed per user  (\$trafx oc speed off)" } else={ :put "speed limit: off  (\$trafx oc speed on)" }
     :local dn [$envGet "OCSERV_DEFAULT_NAME"]
@@ -392,11 +443,6 @@
       :local isLoc false
       :foreach q in=$lPool do={ :if ($q = $p) do={ :set isLoc true } }
       :if (!$isLoc) do={ :put ("  host " . $h . " -> pool " . $p . " (not a location: users get the Group menu)") }
-    }
-    :if ($ik) do={
-      :local ikx [$locTable $ikPool]
-      :if ([:len $ikx] = 0) do={ :set ikx "direct" }
-      :put ("IKEv2: " . [$envGet "IKEV2_HOST"] . " (UDP 500, 4500), pool " . $ikPool . ", exit " . $ikx)
     }
     :if ($nLoc < $maxLoc) do={ :put "add a location: \$trafx location add <exit> <name> [host]" }
     :return ""
@@ -578,8 +624,39 @@
       :put "users with the old port in their app must change it; open the new port in any firewall in front of the router"
       :return ""
     }
+    :if ($cmd = "socks" && ($sub = "on" || $sub = "off")) do={
+      :if (($sub = "on") = $socksOn) do={ :put ("SOCKS5 is already " . $sub); :return "" }
+      :local rs [/ip firewall nat find where comment=$mark and chain=dstnat and to-ports="1080"]
+      :if ($sub = "off") do={
+        :if (!$oc && !$ik) do={ :error "nothing would be left to run: turn on OpenConnect or IKEv2 first, or \$trafx uninstall" }
+        [$envSet "SOCKS_ENABLED" "0"]
+        # HTTP and HTTPS are on the same port; remembered for "socks on"
+        [$envSet "TRAFX_HTTP" [$envGet "HTTP_ENABLED"]]
+        [$envSet "TRAFX_HTTPS" [$envGet "HTTPS_ENABLED"]]
+        [$envSet "HTTP_ENABLED" ""]
+        [$envSet "HTTPS_ENABLED" ""]
+        /ip firewall nat set $rs disabled=yes
+        :put "SOCKS5 / HTTP / HTTPS off; port and exit are kept for \$trafx socks on"
+      } else={
+        :foreach r in=$rs do={
+          :local rp [/ip firewall nat get $r dst-port]
+          :foreach s in=[/ip service find where port=[:tonum $rp] and !disabled and !dynamic] do={ :error ("router service " . [/ip service get $s name] . " uses port " . $rp . " now; move it first") }
+          :if ([:len [/ip firewall nat find where chain=dstnat and dst-port=$rp and !disabled and !(comment~"^trafx-socks")]] > 0) do={ :error ("another dst-nat rule uses port " . $rp . " now (/ip firewall nat print where dst-port=" . $rp . ")") }
+        }
+        [$envSet "SOCKS_ENABLED" ""]
+        [$envSet "HTTP_ENABLED" [$envGet "TRAFX_HTTP"]]
+        [$envSet "HTTPS_ENABLED" [$envGet "TRAFX_HTTPS"]]
+        [$envSet "TRAFX_HTTP" ""]
+        [$envSet "TRAFX_HTTPS" ""]
+        /ip firewall nat set $rs disabled=no
+        :put "SOCKS5 on, with the port and exit it had  (\$trafx list)"
+      }
+      [$set80 $pubIP $inIP $certMark]
+      [$restart]
+      :return ""
+    }
     :if ($cmd = "socks") do={
-      :if ($sub != "exit") do={ :error "usage: \$trafx socks exit <table|none>  |  \$trafx socks port <port>" }
+      :if ($sub != "exit") do={ :error "usage: \$trafx socks on|off  |  \$trafx socks exit <table|none>  |  \$trafx socks port <port>" }
       :set vt $a3
     }
     :if ([:len $vt] = 0) do={ :error ("usage: \$trafx " . $cmd . " <table|none>   (/routing table print)") }
@@ -616,17 +693,65 @@
   # ---- http / https ----
   :if ($cmd = "http" || $cmd = "https") do={
     :if (!$installed) do={ :error "trafx-socks is not installed" }
-    :if ($sub != "on" && $sub != "off") do={ :error ("usage: \$trafx " . $cmd . " on|off") }
+    :if ($sub != "on" && $sub != "off") do={ :error "usage: \$trafx http on|off  |  \$trafx https on [host] [email]  |  \$trafx https off" }
+    :if (!$socksOn) do={ :error "HTTP and HTTPS are on the SOCKS5 port, which is off: \$trafx socks on" }
     :local k "HTTP_ENABLED"
-    :if ($cmd = "https") do={
-      :set k "HTTPS_ENABLED"
-      :if ($sub = "on" && ([:len $acmeMail] = 0 || [:len $ocHost] = 0)) do={ :error "HTTPS needs the Let's Encrypt certificate: \$trafx oc apply <host> <email> first" }
-    }
     :local v ""
     :if ($sub = "on") do={ :set v "1" }
-    :if ([$envGet $k] = $v) do={ :put ($cmd . " is already " . $sub); :return "" }
+    :local same true
+    :if ($cmd = "https") do={
+      :set k "HTTPS_ENABLED"
+      :if ($sub = "on") do={
+        :local vh $a3
+        :local vm $a4
+        :if ([:len $vh] = 0) do={ :set vh [$envGet "HTTPS_HOST"] }
+        :if ([:len $vh] = 0) do={ :set vh $ocHost }
+        :if ([:len $vm] = 0) do={ :set vm $acmeMail }
+        :if ([:len $vh] = 0 || [:len $vm] = 0) do={ :error "HTTPS needs a host name and an email for its Let's Encrypt certificate: \$trafx https on <host> <email>" }
+        :if ([$badMail $vm]) do={ :error ("bad email " . $vm) }
+        :local hc [$checkHost $vh $pubIP]
+        :if ([:len $hc] = 0) do={ :set hc [$check80] }
+        :if ([:len $hc] > 0) do={ :error ($hc . "; nothing was changed") }
+        :local hv $vh
+        :if ($oc && $vh = $ocHost) do={ :set hv "" }
+        :if ([$envGet "HTTPS_HOST"] != $hv) do={ :set same false }
+        [$envSet "HTTPS_HOST" $hv]
+        :if ([:len $acmeMail] = 0 && !$sep) do={ [$envSet "ACME_SEPARATE" "1"] }
+        [$envSet "ACME_EMAIL" $vm]
+      }
+    }
+    :if ($same && [$envGet $k] = $v) do={ :put ($cmd . " is already " . $sub); :return "" }
     [$envSet $k $v]
     :put ($cmd . " proxy " . $sub)
+    # SOCKS5 alone has the small image, without Let's Encrypt
+    :if ($cmd = "https" && $sub = "on" && !$full) do={ [$runFile ($repo . "/install.rsc") "trafx-socks-install.rsc"]; :return "" }
+    [$set80 $pubIP $inIP $certMark]
+    [$restart]
+    :return ""
+  }
+
+  # ---- cert: one certificate for all host names, or one for each ----
+  :if ($cmd = "cert") do={
+    :if (!$installed) do={ :error "trafx-socks is not installed" }
+    :if ($sub != "separate" && $sub != "shared") do={ :error "usage: \$trafx cert separate|shared" }
+    :if ([:len $acmeMail] = 0) do={ :error "there is no Let's Encrypt certificate yet; a new one is separate for each host name anyway" }
+    :if (($sub = "separate") = $sep) do={ :put ("certificates are already " . $sub); :return "" }
+    :if ($sub = "separate") do={
+      # another container that reads our certificate folder: with xui's own tool its name is known
+      # (OCSERV_VHOST_XUI) and stays in the main certificate; else its name could get lost
+      :if ($a3 != "force" && [:len [$envGet "OCSERV_VHOST_XUI"]] = 0) do={
+        :foreach m in=[/container mounts find where src~"trafx-socks-data" and list!="MOUNT_TRAFX_SOCKS"] do={
+          :error ("another container uses this certificate (mount list " . [/container mounts get $m list] . "), and only the main host name " . $ocHost . " would stay in it. If it uses that name: \$trafx cert separate force")
+        }
+      }
+      [$envSet "ACME_SEPARATE" "1"]
+      :put "a certificate for each host name; they are made one after the other after the restart, until then the old one is used"
+      :if ([:len [$envGet "OCSERV_VHOST_XUI"]] > 0) do={ :put "the name of xui stays in the certificate of the main host name, as xui reads that file" }
+      :put "needs image 0.7.0 or newer (an older one goes on with one certificate)"
+    } else={
+      [$envSet "ACME_SEPARATE" ""]
+      :put "one certificate with all host names"
+    }
     [$restart]
     :return ""
   }
@@ -664,7 +789,7 @@
     :set tsPanel $vpanel
     :set tsSecret $vsec
     [$runFile ($repo . "/install.rsc") "trafx-socks-install.rsc"]
-    :put "next: \$trafx list, and for OpenConnect \$trafx oc apply <host> <email>"
+    :put "next: \$trafx list; more services: \$trafx oc apply <host> <email>, \$trafx ikev2 apply <host> <email>"
     :return ""
   }
 
@@ -727,7 +852,24 @@
       :put ("exit of " . $dn . " (OpenConnect, pool " . $ocPool . "): " . $vx . "; kept after a re-install")
       :return ""
     }
-    :if ($sub != "apply") do={ :error "usage: \$trafx oc apply|exit|mode|speed ...   (\$trafx help)" }
+    :if ($sub = "off") do={
+      :if (!$oc) do={ :put "OpenConnect is already off"; :return "" }
+      :if (!$socksOn && !$ik) do={ :error "nothing would be left to run: \$trafx socks on or \$trafx ikev2 apply first, or \$trafx uninstall" }
+      # the port 80 rule is ours in common; set80 below removes it when nobody needs it
+      /ip firewall nat set [find where comment=$ocMark and dst-port="80"] comment=$certMark
+      /ip firewall mangle remove [find where comment=$ocMark]
+      /ip firewall nat remove [find where comment=$ocMark]
+      /ip route remove [find where comment=$ocMark]
+      /routing table remove [find where comment=$ocMark]
+      # the HTTPS proxy goes on with the host name it had
+      :if ($httpsOn && [:len [$envGet "HTTPS_HOST"]] = 0) do={ [$envSet "HTTPS_HOST" $ocHost] }
+      [$envSet "OCSERV_ENABLED" "0"]
+      [$set80 $pubIP $inIP $certMark]
+      :put "OpenConnect off; its settings, locations and host names are kept: \$trafx oc apply turns it on again"
+      [$restart]
+      :return ""
+    }
+    :if ($sub != "apply") do={ :error "usage: \$trafx oc apply|off|exit|mode|speed ...   (\$trafx help)" }
     :if ([:len $a5] > 0 && $a5 != "group" && $a5 != "host") do={ :error "the mode is group or host" }
     :if ($a5 = "host" && [:len $a3] = 0) do={ :error "host mode needs a host name and an email" }
     :if ([:len $a3] > 0 && [:len $a4] = 0) do={ :error "Let's Encrypt needs an email: \$trafx oc apply <host> <email>" }
@@ -753,12 +895,14 @@
     :if (!$installed) do={ :error "install first: \$trafx install apply <panel-ip> <secret>" }
     :if ($sub = "off") do={
       :if (!$ik) do={ :put "IKEv2 is already off"; :return "" }
+      :if (!$socksOn && !$oc) do={ :error "nothing would be left to run: \$trafx socks on or \$trafx oc apply first, or \$trafx uninstall" }
       /ip firewall mangle remove [find where comment=$ikMark]
       /ip firewall nat remove [find where comment=$ikMark]
       /ip route remove [find where comment=$ikMark]
       # the host name stays: without it the certificate would be asked for again
       [$envSet "IKEV2_ENABLED" ""]
-      :put "IKEv2 off"
+      [$set80 $pubIP $inIP $certMark]
+      :put "IKEv2 off; \$trafx ikev2 apply turns it on again"
       [$restart]
       :return ""
     }
@@ -776,11 +920,14 @@
       :put ("exit of IKEv2 (pool " . $ikPool . "): " . $vx . "; kept after a re-install")
       :return ""
     }
-    :if ($sub != "apply") do={ :error "usage: \$trafx ikev2 apply <host> | exit <table|none> | off" }
+    :if ($sub != "apply") do={ :error "usage: \$trafx ikev2 apply <host> [email] | exit <table|none> | off" }
     :local vh $a3
     :if ([:len $vh] = 0) do={ :set vh [$envGet "IKEV2_HOST"] }
-    :if ([:len $vh] = 0) do={ :error "usage: \$trafx ikev2 apply <host>   (e.g. ike.example.com, an A record to this router; may be the OpenConnect host too)" }
-    :if (!$oc || [:len $acmeMail] = 0) do={ :error "IKEv2 needs the image and the Let's Encrypt certificate of OpenConnect: \$trafx oc apply <host> <email> first" }
+    :if ([:len $vh] = 0) do={ :error "usage: \$trafx ikev2 apply <host> [email]   (e.g. ike.example.com, an A record to this router; may be the OpenConnect host too)" }
+    :local vm $a4
+    :if ([:len $vm] = 0) do={ :set vm $acmeMail }
+    :if ([:len $vm] = 0) do={ :error "IKEv2 clients check the certificate; Let's Encrypt needs an email: \$trafx ikev2 apply <host> <email>" }
+    :if ([$badMail $vm]) do={ :error ("bad email " . $vm) }
     # UDP 500 / 4500 can serve one IPsec only: the router's own or this one
     :local l2 "no"
     :do { :if ([/interface l2tp-server server get enabled]) do={ :set l2 [:tostr [/interface l2tp-server server get use-ipsec]] } } on-error={}
@@ -788,6 +935,7 @@
     :if ([:len [/ip ipsec peer find where !disabled]] > 0) do={ :error "the router's own IPsec / IKEv2 is in use (/ip ipsec peer print); both cannot run. Nothing was changed" }
     :foreach r in=[/ip firewall nat find where chain=dstnat and !disabled and dst-port~"(^|,)(500|4500)(,|\$)" and !(comment~"^trafx-socks")] do={ :error "UDP 500 / 4500 is already forwarded by another NAT rule (/ip firewall nat print where chain=dstnat). Nothing was changed" }
     :local hc [$checkHost $vh $pubIP]
+    :if ([:len $hc] = 0) do={ :set hc [$check80] }
     :if ([:len $hc] > 0) do={ :error ($hc . "; nothing was changed") }
     :if ([:len $ikPool] = 0) do={
       :for o from=40 to=59 do={
@@ -798,13 +946,25 @@
       }
       :if ([:len $ikPool] = 0) do={ :error "no free pool in 10.40-10.59.0.0/16" }
     }
-    # exit: what it had, else as the entry without a location
+    # exit: what it had, else as the entry without a location, else as SOCKS5
     :local vx [$envGet "TRAFX_IKEV2_EXIT"]
-    :if ([:len $vx] = 0) do={ :set vx [$locTable $ocPool] }
+    :if ([:len $vx] = 0) do={ :if ($oc) do={ :set vx [$locTable $ocPool] } else={ :set vx [$locTable $outIP] } }
     :if ([:len $vx] = 0) do={ :set vx "direct" }
     :local vt $vx
     :if ($vt = "direct") do={ :set vt "" }
     :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt]] = 0) do={ :error ("routing table " . $vt . " (exit of IKEv2) not found; nothing was changed") }
+    [$envSet "IKEV2_ENABLED" "1"]
+    [$envSet "IKEV2_HOST" $vh]
+    [$envSet "IKEV2_POOL" $ikPool]
+    [$envSet "IKEV2_NAT" "0"]
+    # strongSwan encrypts itself: with the IPsec of RouterOS's kernel users connect but get no traffic
+    [$envSet "IKEV2_IPSEC" "user"]
+    [$envSet "TRAFX_IKEV2_EXIT" $vx]
+    :put ("IKEv2: server and remote ID " . $vh . ", panel user name and password; pool " . $ikPool . ", exit " . $vx)
+    :if ([:len $acmeMail] = 0 && !$sep) do={ [$envSet "ACME_SEPARATE" "1"] }
+    [$envSet "ACME_EMAIL" $vm]
+    # SOCKS5 alone has the small image: install.rsc puts the full one and makes the rules
+    :if (!$full) do={ [$runFile ($repo . "/install.rsc") "trafx-socks-install.rsc"]; :return "" }
     /ip firewall mangle remove [find where comment=$ikMark]
     /ip firewall nat remove [find where comment=$ikMark]
     /ip route remove [find where comment=$ikMark]
@@ -816,14 +976,7 @@
     /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$ikPool comment=$ikMark
     /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 dst-address=$ikPool comment=$ikMark
     [$applyDirect [$envGet "TRAFX_DIRECT"]]
-    [$envSet "IKEV2_ENABLED" "1"]
-    [$envSet "IKEV2_HOST" $vh]
-    [$envSet "IKEV2_POOL" $ikPool]
-    [$envSet "IKEV2_NAT" "0"]
-    # strongSwan encrypts itself: with the IPsec of RouterOS's kernel users connect but get no traffic
-    [$envSet "IKEV2_IPSEC" "user"]
-    [$envSet "TRAFX_IKEV2_EXIT" $vx]
-    :put ("IKEv2: server and remote ID " . $vh . ", panel user name and password; pool " . $ikPool . ", exit " . $vx)
+    [$set80 $pubIP $inIP $certMark]
     :put "needs image 0.7.0 or newer; if the program was installed before that: \$trafx update"
     [$restart]
     :return ""

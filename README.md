@@ -16,7 +16,7 @@
 - [قبل از شروع: چه چیزهایی لازم است](#requirements)
 - [قدم ۱: تعریف NAS در پنل](#step1)
 - [قدم ۲ (الف): نصب روی میکروتیک، قدم به قدم](#mikrotik)
-  - [OpenConnect](#ocserv) · [لوکیشن‌ها](#locations) · [ساب‌دامین هر لوکیشن](#subdomains) · [کارهای دیگر](#mt-more)
+  - [OpenConnect](#ocserv) · [لوکیشن‌ها](#locations) · [ساب‌دامین هر لوکیشن](#subdomains) · [انتخاب سرویس‌ها و IKEv2](#services) · [کارهای دیگر](#mt-more)
 - [قدم ۲ (ب): نصب روی سرور لینوکس](#linux)
 - [قدم ۳: تست و اتصال کاربر](#step3)
 - [سازگاری با پنل‌ها](#compat)
@@ -34,6 +34,9 @@
 | HTTP پراکسی | همان 1080 | پراکسی ویندوز، مک، iOS، اندروید و مرورگرها (اختیاری) |
 | HTTPS پراکسی | همان 1080 | مثل HTTP ولی رمزنگاری‌شده؛ رمز کاربر در مسیر دیده نمی‌شود (اختیاری، دامنه لازم است) |
 | OpenConnect / AnyConnect | 443 TCP + UDP | VPN کامل (همه‌ی ترافیک گوشی یا کامپیوتر)، چند لوکیشن روی یک دامنه (اختیاری) |
+| IKEv2 | 500 و 4500 UDP | VPN خود گوشی و ویندوز، بدون نصب برنامه: آیفون، مک، اندروید ۱۱ به بالا، ویندوز (اختیاری، دامنه لازم است) |
+
+هر سرویس را می‌شود **تکی، دوتایی یا هر سه با هم** اجرا کرد: [انتخاب سرویس‌ها](#services).
 
 - یک کاربر با چند برنامه و چند اتصال از یک IP = **یک نشست** در پنل؛ پس محدودیت «تعداد کاربر همزمان» پنل درست کار می‌کند.
 - حجم دقیق، محدودیت سرعت (**Mikrotik-Rate-Limit**، با تغییر لحظه‌ای از پنل)، **Session-Timeout** و **قطع کاربر از پنل**.
@@ -50,7 +53,7 @@
    - میکروتیک با RouterOS 7 (CHR یا روتر با پردازنده‌ی x86_64، arm64 یا arm)، یا
    - یک سرور لینوکس (Ubuntu پیشنهاد می‌شود) با دسترسی root.
 3. **آی‌پی عمومی** همان روتر یا سرور.
-4. فقط برای OpenConnect و HTTPS: **یک دامنه یا ساب‌دامنه** (مثلاً `oc.example.com`) که رکورد A آن به آی‌پی روتر یا
+4. فقط برای OpenConnect، IKEv2 و HTTPS: **یک دامنه یا ساب‌دامنه** (مثلاً `oc.example.com`) که رکورد A آن به آی‌پی روتر یا
    سرور اشاره کند. در Cloudflare حتماً ابر نارنجی (Proxy) را خاموش کنید.
 
 در مثال‌های این راهنما این مقدارها را فرض کرده‌ایم؛ مقدارهای خودتان را جایگزین کنید:
@@ -375,9 +378,72 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 در حالت `host` همه‌ی لوکیشن‌ها باید ساب‌دامین داشته باشند. ابزار تا وقتی این‌طور نباشد اجازه‌ی تغییر حالت را
 نمی‌دهد.
 
+<a id="services"></a>
+
+### ۲-۹. انتخاب سرویس‌ها: تکی، دوتایی یا هر سه (نسخه‌ی 0.7.0 به بعد)
+
+[نصب](#mt-install) همیشه با SOCKS5 شروع می‌شود. بعد هر سرویسی را که می‌خواهید روشن و هر کدام را که نمی‌خواهید
+خاموش کنید. هر سرویس دامنه‌ی خودش را دارد و رکورد A آن باید به آی‌پی روتر باشد (Cloudflare: ابر خاکستری).
+
+**فقط SOCKS5:** بعد از نصب کار دیگری لازم نیست.
+
+**فقط OpenConnect (سیسکو):**
+
+```
+:global trafx; $trafx oc apply oc.example.com you@example.com
+```
+
+```
+:global trafx; $trafx socks off
+```
+
+**فقط IKEv2:**
+
+```
+:global trafx; $trafx ikev2 apply ike.example.com you@example.com
+```
+
+```
+:global trafx; $trafx socks off
+```
+
+**هر سه با هم:** دو دستور `apply` بالا را بزنید و `socks off` را نزنید. برای دو سرویس هم فقط همان دو را روشن
+نگه دارید.
+
+**خاموش کردن:**
+
+```
+:global trafx; $trafx oc off
+```
+
+```
+:global trafx; $trafx ikev2 off
+```
+
+- تنظیمات سرویس خاموش (دامنه، لوکیشن‌ها، پورت، خروجی) می‌ماند. برای روشن کردن دوباره: `$trafx socks on`،
+  `$trafx oc apply` یا `$trafx ikev2 apply` بدون چیز دیگری.
+- `socks off` پراکسی HTTP و HTTPS را هم خاموش می‌کند، چون روی همان پورت هستند.
+- هر روشن و خاموش کردن برنامه را ری‌استارت می‌کند و کاربرهای سرویس‌های دیگر چند ثانیه قطع می‌شوند.
+- آخرین سرویس روشن را نمی‌شود خاموش کرد؛ برای حذف، `$trafx uninstall`.
+
+**IKEv2:** IKEv2/IPsec خود روتر و L2TP با IPsec باید خاموش باشند، چون همان پورت‌ها (UDP 500 و 4500) را
+می‌خواهند؛ اگر روشن باشند ابزار چیزی را تغییر نمی‌دهد و دلیلش را می‌نویسد. خروجی کاربرها با
+`$trafx ikev2 exit to-uk` عوض می‌شود. محدودیت سرعت پنل و چند لوکیشن برای IKEv2 هنوز وجود ندارد.
+
+**گواهی‌ها:** در نصب جدید **هر دامنه گواهی جدای خودش** را از Let's Encrypt می‌گیرد: دامنه‌ها کنار هم دیده
+نمی‌شوند و خراب شدن DNS یکی، تمدید بقیه را متوقف نمی‌کند. نصبی که از قبل یک گواهی برای همه‌ی دامنه‌ها دارد همان را
+نگه می‌دارد تا این را بزنید:
+
+```
+:global trafx; $trafx cert separate
+```
+
+گواهی‌ها یکی‌یکی ساخته می‌شوند و تا آن موقع گواهی قبلی کار می‌کند. برگشت: `$trafx cert shared`. اگر پنل xui روی
+همین روتر از گواهی این برنامه استفاده می‌کند، دامنه‌اش در گواهی دامنه‌ی اصلی OpenConnect می‌ماند.
+
 <a id="mt-more"></a>
 
-### ۲-۹. کارهای دیگر
+### ۲-۱۰. کارهای دیگر
 
 | کار | دستور |
 |---|---|
@@ -390,7 +456,8 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | ورودی بدون لوکیشن دوباره مثل SOCKS5 | `:global trafx; $trafx oc exit socks` |
 | عوض کردن پورت پراکسی (پیش‌فرض 1080؛ کاربرها باید پورت را در برنامه عوض کنند) | `:global trafx; $trafx socks port 2080` |
 | HTTP پراکسی روی همان پورت 1080 | `:global trafx; $trafx http on` |
-| HTTPS پراکسی (دامنه و OpenConnect لازم است) | `:global trafx; $trafx https on` |
+| HTTPS پراکسی با دامنه‌ی OpenConnect | `:global trafx; $trafx https on` |
+| HTTPS پراکسی با دامنه‌ی خودش | `:global trafx; $trafx https on px.example.com you@example.com` |
 | محدودیت سرعت پنل برای کاربرهای OpenConnect (مصرف منصفانه هم) | `:global trafx; $trafx oc speed on` |
 | برداشتن محدودیت سرعت OpenConnect | `:global trafx; $trafx oc speed off` |
 | سایت‌های ایرانی مستقیم بروند، نه از تونل لوکیشن (لیست آدرس IR باید روی روتر باشد) | `:global trafx; $trafx direct IR` |
@@ -495,10 +562,12 @@ RADIUS_SECRET=Xk29fhQe8LmvP0wz3Tn7
 NAS_IP=198.51.100.20
 ```
 
-**فقط SOCKS (بدون OpenConnect و دامنه):** خط OCSERV_ENABLED را این‌طور کنید:
+**کدام سرویس‌ها:** هر سرویس با یک خط روشن (1) یا خاموش (0) می‌شود و هر ترکیبی ممکن است. مثلاً فقط SOCKS5:
 
 ```ini
+SOCKS_ENABLED=1
 OCSERV_ENABLED=0
+IKEV2_ENABLED=0
 ```
 
 **با OpenConnect:** این دو خط را با دامنه و ایمیل خودتان پر کنید:
@@ -508,13 +577,25 @@ OCSERV_HOST=oc.example.com
 ACME_EMAIL=you@example.com
 ```
 
-**HTTP و HTTPS پراکسی:** علامت # را از اول این دو خط بردارید تا این‌طور شوند (HTTPS به OpenConnect و دامنه
-نیاز دارد):
+**با IKEv2** (نسخه‌ی 0.7.0 به بعد؛ با یا بدون OpenConnect):
+
+```ini
+IKEV2_ENABLED=1
+IKEV2_HOST=ike.example.com
+ACME_EMAIL=you@example.com
+```
+
+**HTTP و HTTPS پراکسی** (HTTPS دامنه و `ACME_EMAIL` لازم دارد؛ بدون `HTTPS_HOST` از دامنه‌ی OpenConnect استفاده
+می‌کند):
 
 ```ini
 HTTP_ENABLED=1
 HTTPS_ENABLED=1
+HTTPS_HOST=px.example.com
 ```
+
+**گواهی:** با `ACME_SEPARATE=1` (در فایل نمونه روشن است) هر دامنه گواهی جدای خودش را می‌گیرد. در نصب قدیمی که این
+خط را ندارد، یک گواهی برای همه می‌ماند تا آن را اضافه کنید.
 
 توضیح بقیه‌ی گزینه‌ها داخل همان فایل است.
 
@@ -537,11 +618,14 @@ docker compose logs -f
 ufw allow 1080
 ufw allow 443
 ufw allow 80/tcp
+ufw allow 500/udp
+ufw allow 4500/udp
 ufw allow from 203.0.113.10 to any port 3799 proto udp
 ```
 
 - پورت 1080: پراکسی
 - پورت 443: OpenConnect
+- پورت 500 و 4500: IKEv2
 - پورت 80: فقط برای گرفتن گواهی
 - پورت 3799: فقط از آی‌پی پنل، برای قطع کاربر و تغییر سرعت
 
@@ -638,6 +722,18 @@ oc.example.com:4443
 - اگر لوکیشن ساب‌دامین دارد ([۲-۸](#subdomains))، کاربر می‌تواند به جای دامنه‌ی اصلی همان ساب‌دامین را بدهد،
   مثلاً `de.example.com`. آن وقت منو نمی‌بیند و مستقیم به همان کشور وصل می‌شود.
 
+<a id="ikev2-clients"></a>
+
+### IKEv2 (VPN خود دستگاه، بدون نصب برنامه)
+
+| دستگاه | تنظیم |
+|---|---|
+| آیفون، آیپد، مک | نوع `IKEv2`؛ Server و Remote ID هر دو `ike.example.com`؛ Local ID خالی؛ Username و رمز پنل |
+| اندروید ۱۱ به بالا | نوع `IKEv2/IPSec MSCHAPv2`؛ Server address `ike.example.com`؛ IPSec identifier نام کاربری؛ نام کاربری و رمز پنل |
+| ویندوز | VPN type `IKEv2`؛ Server name `ike.example.com`؛ Sign-in info `User name and password` |
+
+همیشه نام دامنه را بنویسید، نه آی‌پی. پنل باید EAP-MSCHAPv2 را بپذیرد.
+
 <a id="compat"></a>
 
 ## سازگاری با پنل‌ها
@@ -700,7 +796,7 @@ docker compose logs --tail 100
 | ایمیج | محتوا |
 |---|---|
 | `ghcr.io/trafxcloud/trafx-access-server:latest` | SOCKS5 + HTTP/HTTPS (حدود ۵ مگ) |
-| `ghcr.io/trafxcloud/trafx-access-server:ocserv` | همان + OpenConnect (ocserv) |
+| `ghcr.io/trafxcloud/trafx-access-server:ocserv` | همان + OpenConnect (ocserv) و IKEv2 (strongSwan) |
 
 amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.6.1` و `0.6.1-ocserv`). ساب‌دامین برای هر لوکیشن، حالت
 `host` و محدودیت سرعت OpenConnect از نسخه‌ی 0.6.0 به بعد است. از 0.6.1 خاموش شدن کانتینر (stop یا آپدیت)
