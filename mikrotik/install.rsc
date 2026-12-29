@@ -76,7 +76,7 @@
 :local inIP "172.31.250.2"
 :local outIP "172.31.250.3"
 :local image "ghcr.io/trafxcloud/trafx-access-server:latest"
-:local ocImage "ghcr.io/trafxcloud/trafx-access-server:0.7.0-rc.2-ocserv"
+:local ocImage "ghcr.io/trafxcloud/trafx-access-server:0.7.0-rc.3-ocserv"
 :local mountList "MOUNT_TRAFX_SOCKS"
 :local ocMark "trafx-socks ocserv"
 :local ikMark "trafx-socks ikev2"

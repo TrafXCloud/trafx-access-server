@@ -134,6 +134,8 @@
     :put "\$trafx oc speed on|off                    (on: each user gets the panel's speed, fair use too; when the panel"
     :put "                                          changes a user's speed, that user is disconnected once)"
     :put "\$trafx ikev2 exit <table|none>            (where IKEv2 users go out)"
+    :put "\$trafx ikev2 speed on|off                 (on, the default: each user gets the panel's speed, fair use too;"
+    :put "                                          a change in the panel works at once, without a disconnect)"
     :put "\$trafx location add <exit> <name> [host]  (exit = routing table or tunnel interface; host e.g. de-oc.example.com)"
     :put "\$trafx location del <id>"
     :put "\$trafx location host <id> <host|none>    (users who connect to the host get this location directly)"
@@ -147,7 +149,7 @@
     :put "\$trafx https on [host] [email] | off      (HTTPS proxy on the SOCKS5 port; without a host, the OpenConnect one)"
     :put "\$trafx update [image]                     (latest image, or the given one, e.g. ...:0.5.0-ocserv; settings kept)"
     :put "\$trafx uninstall [apply]                  (without apply only lists)"
-    :put "turning a service on or off, location add/del/host, oc mode/speed, cert, http and https restart the program: connected users reconnect in a few seconds"
+    :put "turning a service on or off, location add/del/host, oc mode/speed, ikev2 speed, cert, http and https restart the program: connected users reconnect in a few seconds"
     :return ""
   }
 
@@ -381,6 +383,7 @@
       :local ikx [$locTable $ikPool]
       :if ([:len $ikx] = 0) do={ :set ikx "direct" } else={ :if ([$isUp $ikx]) do={ :set ikx ($ikx . "  up") } else={ :set ikx ($ikx . "  DOWN") } }
       :put ("IKEv2: " . [$envGet "IKEV2_HOST"] . " (UDP 500, 4500)  exit " . $ikx . "  pool " . $ikPool)
+      :if ([$envGet "IKEV2_SPEED_LIMIT"] = "0") do={ :put "IKEv2 speed limit: off  (\$trafx ikev2 speed on)" } else={ :put "IKEv2 speed limit: on, panel's speed per user  (\$trafx ikev2 speed off)" }
     } else={ :put "IKEv2: off  (\$trafx ikev2 apply <host> [email])" }
     :if (!$oc) do={
       :if ($nLoc > 0) do={ :put ("OpenConnect: off, its settings and " . $nLoc . " locations are kept  (\$trafx oc apply)") } else={ :put "OpenConnect: off  (\$trafx oc apply <host> <email>)" }
@@ -920,7 +923,22 @@
       :put ("exit of IKEv2 (pool " . $ikPool . "): " . $vx . "; kept after a re-install")
       :return ""
     }
-    :if ($sub != "apply") do={ :error "usage: \$trafx ikev2 apply <host> [email] | exit <table|none> | off" }
+    :if ($sub = "speed") do={
+      :if ($a3 != "on" && $a3 != "off") do={ :error "usage: \$trafx ikev2 speed on|off" }
+      :if (!$ik) do={ :error "IKEv2 is off: \$trafx ikev2 apply <host>" }
+      :local cur ([$envGet "IKEV2_SPEED_LIMIT"] != "0")
+      :if (($a3 = "on") = $cur) do={ :put ("IKEv2 speed limit is already " . $a3); :return "" }
+      :if ($a3 = "on") do={
+        [$envSet "IKEV2_SPEED_LIMIT" ""]
+        :put "IKEv2 speed limit on: each user gets the panel's speed (Mikrotik-Rate-Limit); a change in the panel works at once"
+      } else={
+        [$envSet "IKEV2_SPEED_LIMIT" "0"]
+        :put "IKEv2 speed limit off: IKEv2 users have no speed limit"
+      }
+      [$restart]
+      :return ""
+    }
+    :if ($sub != "apply") do={ :error "usage: \$trafx ikev2 apply <host> [email] | exit <table|none> | speed on|off | off" }
     :local vh $a3
     :if ([:len $vh] = 0) do={ :set vh [$envGet "IKEV2_HOST"] }
     :if ([:len $vh] = 0) do={ :error "usage: \$trafx ikev2 apply <host> [email]   (e.g. ike.example.com, an A record to this router; may be the OpenConnect host too)" }

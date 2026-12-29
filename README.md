@@ -428,7 +428,9 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 
 **IKEv2:** IKEv2/IPsec خود روتر و L2TP با IPsec باید خاموش باشند، چون همان پورت‌ها (UDP 500 و 4500) را
 می‌خواهند؛ اگر روشن باشند ابزار چیزی را تغییر نمی‌دهد و دلیلش را می‌نویسد. خروجی کاربرها با
-`$trafx ikev2 exit to-uk` عوض می‌شود. محدودیت سرعت پنل و چند لوکیشن برای IKEv2 هنوز وجود ندارد.
+`$trafx ikev2 exit to-uk` عوض می‌شود. سرعتی که پنل برای هر کاربر گذاشته
+خودش اعمال می‌شود و تغییرش در پنل همان لحظه، بدون قطع شدن کاربر، اثر می‌کند (خاموش کردن:
+`$trafx ikev2 speed off`). چند لوکیشن برای IKEv2 هنوز وجود ندارد.
 
 **گواهی‌ها:** در نصب جدید **هر دامنه گواهی جدای خودش** را از Let's Encrypt می‌گیرد: دامنه‌ها کنار هم دیده
 نمی‌شوند و خراب شدن DNS یکی، تمدید بقیه را متوقف نمی‌کند. نصبی که از قبل یک گواهی برای همه‌ی دامنه‌ها دارد همان را
@@ -460,6 +462,7 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | HTTPS پراکسی با دامنه‌ی خودش | `:global trafx; $trafx https on px.example.com you@example.com` |
 | محدودیت سرعت پنل برای کاربرهای OpenConnect (مصرف منصفانه هم) | `:global trafx; $trafx oc speed on` |
 | برداشتن محدودیت سرعت OpenConnect | `:global trafx; $trafx oc speed off` |
+| برداشتن محدودیت سرعت IKEv2 (پیش‌فرض روشن است؛ برگشت با `on`) | `:global trafx; $trafx ikev2 speed off` |
 | سایت‌های ایرانی مستقیم بروند، نه از تونل لوکیشن (لیست آدرس IR باید روی روتر باشد) | `:global trafx; $trafx direct IR` |
 | برداشتن این قانون (همه‌ی ترافیک لوکیشن از تونل) | `:global trafx; $trafx direct none` |
 | آپدیت برنامه به آخرین نسخه (تنظیمات می‌ماند) | `:global trafx; $trafx update` |
@@ -584,6 +587,9 @@ IKEV2_ENABLED=1
 IKEV2_HOST=ike.example.com
 ACME_EMAIL=you@example.com
 ```
+
+سرعت پنل برای هر کاربر IKEv2 خودش اعمال می‌شود و تغییرش همان لحظه اثر می‌کند. اگر به محدودیت نیاز ندارید و سرور
+برای هر اتصال بیش از حدود ۱۵۰ مگابیت می‌دهد، `IKEV2_SPEED_LIMIT=0` سرعت یک اتصال تنها را بالاتر می‌برد.
 
 **HTTP و HTTPS پراکسی** (HTTPS دامنه و `ACME_EMAIL` لازم دارد؛ بدون `HTTPS_HOST` از دامنه‌ی OpenConnect استفاده
 می‌کند):
@@ -746,7 +752,7 @@ TrafX Access Server برای پنل شما یک **NAS (کلاینت RADIUS) مع
 | ورود کاربر | RFC 2865، PAP | پورت 1812 UDP |
 | ثبت مصرف (Start / Interim / Stop، Accounting-On/Off) | RFC 2866 | پورت 1813 UDP |
 | قطع کاربر و تغییر سرعت (Disconnect / CoA) | RFC 5176 | پورت 3799 UDP، فقط از آی‌پی پنل، با Message-Authenticator |
-| محدودیت سرعت | `Mikrotik-Rate-Limit` (VSA میکروتیک) | همان صفتی که پنل‌ها برای میکروتیک می‌فرستند، مثلاً `10M/20M`. برای OpenConnect باید روشن شود: `$trafx oc speed on` (لینوکس: `OCSERV_SPEED_LIMIT=1`) |
+| محدودیت سرعت | `Mikrotik-Rate-Limit` (VSA میکروتیک) | همان صفتی که پنل‌ها برای میکروتیک می‌فرستند، مثلاً `10M/20M`. برای OpenConnect باید روشن شود: `$trafx oc speed on` (لینوکس: `OCSERV_SPEED_LIMIT=1`)؛ برای SOCKS5 و IKEv2 از اول روشن است |
 | زمان و فاصله‌ی ثبت مصرف | `Session-Timeout`، `Acct-Interim-Interval` | اگر پنل Interim نفرستد، ۵ دقیقه |
 
 - اگر پنل شما برای میکروتیک سرعت می‌گذارد، برای این سرور هم بدون تغییر کار می‌کند.
