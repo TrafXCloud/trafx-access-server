@@ -16,9 +16,10 @@
 - [قبل از شروع: چه چیزهایی لازم است](#requirements)
 - [قدم ۱: تعریف NAS در پنل](#step1)
 - [قدم ۲ (الف): نصب روی میکروتیک، قدم به قدم](#mikrotik)
-  - [OpenConnect](#ocserv) · [لوکیشن‌ها](#locations) · [ساب‌دامین هر لوکیشن](#subdomains) · [انتخاب سرویس‌ها و IKEv2](#services) · [کارهای دیگر](#mt-more)
+  - [OpenConnect](#ocserv) · [لوکیشن‌ها](#locations) · [ساب‌دامین هر لوکیشن](#subdomains) · [IKEv2](#ikev2) · [انتخاب سرویس‌ها و گواهی](#services) · [کارهای دیگر](#mt-more) · [آپدیت، برگشت و حذف](#mt-update)
 - [قدم ۲ (ب): نصب روی سرور لینوکس](#linux)
 - [قدم ۳: تست و اتصال کاربر](#step3)
+- [چک‌لیست آخر](#final)
 - [سازگاری با پنل‌ها](#compat)
 - [مشکلات رایج](#troubleshooting)
 - [ایمیج‌ها و شرایط استفاده](#images)
@@ -36,7 +37,7 @@
 | OpenConnect / AnyConnect | 443 TCP + UDP | VPN کامل (همه‌ی ترافیک گوشی یا کامپیوتر)، چند لوکیشن روی یک دامنه (اختیاری) |
 | IKEv2 | 500 و 4500 UDP | VPN خود گوشی و ویندوز، بدون نصب برنامه: آیفون، مک، اندروید ۱۱ به بالا، ویندوز (اختیاری، دامنه لازم است) |
 
-هر سرویس را می‌شود **تکی، دوتایی یا هر سه با هم** اجرا کرد: [انتخاب سرویس‌ها](#services).
+سه سرویس اصلی (SOCKS5، OpenConnect و IKEv2) را می‌شود **تکی، دوتایی یا هر سه با هم** اجرا کرد: [انتخاب سرویس‌ها](#services).
 
 - یک کاربر با چند برنامه و چند اتصال از یک IP = **یک نشست** در پنل؛ پس محدودیت «تعداد کاربر همزمان» پنل درست کار می‌کند.
 - حجم دقیق، محدودیت سرعت (**Mikrotik-Rate-Limit**، با تغییر لحظه‌ای از پنل)، **Session-Timeout** و **قطع کاربر از پنل**.
@@ -240,7 +241,8 @@ container: yes
 دانلود برنامه ۲ تا ۵ دقیقه طول می‌کشد. در این مدت ترمینال را نبندید. **خروجی آخر باید این باشد:**
 
 ```
-trafx-socks: running. SOCKS5 198.51.100.20:1080 (TCP+UDP). Log: /log print where message~"trafx"
+trafx-socks: running. Log: /log print where message~"trafx"
+trafx-socks: SOCKS5 198.51.100.20:1080 (TCP+UDP)
 ```
 
 **بررسی.** این را بزنید:
@@ -251,6 +253,29 @@ trafx-socks: running. SOCKS5 198.51.100.20:1080 (TCP+UDP). Log: /log print where
 
 باید `program: running` ببینید و جلوی `last panel answer` عبارت `accounting-on acknowledged by panel` آمده
 باشد. یعنی پنل سرور را شناخته است. اگر این خط نبود، [مشکلات رایج](#troubleshooting) را ببینید.
+
+<a id="mt-firewall"></a>
+
+**فایروال روتر.** ابزار پورت‌ها را با NAT به برنامه می‌فرستد، ولی به قانون‌های فایروال شما دست نمی‌زند. ببینید
+قانونی هست که ترافیک عبوری را می‌بندد:
+
+```
+/ip firewall filter print where chain=forward and action=drop
+```
+
+اگر چیزی نشان نداد، یا فقط قانون‌های پیش‌فرض میکروتیک را نشان داد (`drop invalid` و
+`drop all from WAN not DSTNATed`)، کاری لازم نیست. اگر قانون دیگری دارید که همه چیز را می‌بندد، این دو خط را
+بزنید تا قبل از آن اجازه داده شود:
+
+```
+/ip firewall filter add chain=forward action=accept connection-nat-state=dstnat comment="allow trafx in" place-before=[:pick [/ip firewall filter find where chain=forward] 0]
+```
+
+```
+/ip firewall filter add chain=forward action=accept in-interface=br-trafx-socks comment="allow trafx out" place-before=[:pick [/ip firewall filter find where chain=forward] 0]
+```
+
+خط اول همه‌ی پورت‌هایی را که روی روتر با NAT فوروارد شده‌اند باز می‌کند، نه فقط پورت‌های این برنامه را.
 
 **SOCKS5 آماده است.** برای تست برو به [قدم ۳](#step3). قدم‌های بعدی اختیاری هستند.
 
@@ -286,8 +311,14 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 
 - ابزار اول چک می‌کند دامنه واقعاً به آی‌پی روتر اشاره کند. اگر نکند، **هیچ چیزی تغییر نمی‌کند** و پیام خطا
   دلیلش را می‌گوید.
-- دانلود و گرفتن گواهی چند دقیقه طول می‌کشد. بعد `$trafx list` را بزنید. جلوی `certificate` باید
-  `Let's Encrypt` و `certificate ok` ببینید.
+- دانلود و گرفتن گواهی چند دقیقه طول می‌کشد. بعد لاگ گواهی را ببینید؛ باید `certificate ok` و اسم دامنه‌ی شما
+  آمده باشد:
+
+  ```
+  /log print where message~"certificate"
+  ```
+
+- گواهی خودکار تمدید می‌شود. برای همین پورت 80 باید همیشه آزاد و باز بماند.
 
 <a id="locations"></a>
 
@@ -363,7 +394,7 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
    ```
 
 - ابزار قبل از هر تغییری چک می‌کند ساب‌دامین به آی‌پی روتر اشاره کند. اگر نکند، چیزی عوض نمی‌شود.
-- همه‌ی آدرس‌ها در **یک گواهی Let's Encrypt** هستند و خودکار تمدید می‌شوند.
+- گواهی هر آدرس خودکار گرفته و تمدید می‌شود ([جدا یا مشترک](#certs)).
 - برداشتن ساب‌دامین: `$trafx location host de none`.
 - ساب‌دامین به برنامه‌ی **نسخه‌ی 0.6.0 یا جدیدتر** نیاز دارد. نسخه در خط `program` در خروجی `$trafx list`
   آمده است. برای گرفتن آخرین نسخه: `$trafx update`.
@@ -378,9 +409,66 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 در حالت `host` همه‌ی لوکیشن‌ها باید ساب‌دامین داشته باشند. ابزار تا وقتی این‌طور نباشد اجازه‌ی تغییر حالت را
 نمی‌دهد.
 
+<a id="ikev2"></a>
+
+### ۲-۹. IKEv2: VPN خود گوشی و ویندوز (اختیاری، نسخه‌ی 0.7.0 به بعد)
+
+کاربر برنامه‌ای نصب نمی‌کند؛ با VPN داخلی آیفون، مک، اندروید ۱۱ به بالا و ویندوز و همان نام کاربری و رمز پنل وصل
+می‌شود. OpenConnect لازم نیست روشن باشد. لازم دارید:
+
+1. **یک دامنه یا ساب‌دامنه**، مثلاً `ike.example.com`، با رکورد A به آی‌پی عمومی روتر (Cloudflare: ابر خاکستری).
+2. **پنلی که EAP-MSCHAPv2 را بپذیرد.** TrafX Radius و FreeRADIUS با ماژول EAP این را دارند.
+3. **پورت 80 آزاد** برای گواهی، مثل [۲-۶](#ocserv).
+4. **IPsec خود روتر خاموش باشد**، چون همان پورت‌ها (UDP 500 و 4500) را می‌خواهد. این دو را بزنید:
+
+   ```
+   /ip ipsec peer print where !disabled
+   ```
+
+   ```
+   /interface l2tp-server server print
+   ```
+
+   اولی نباید چیزی نشان بدهد. در دومی، اگر `enabled: yes` است، `use-ipsec` باید `no` باشد. تونل‌های GRE یا
+   WireGuard بدون IPsec مشکلی ندارند.
+
+**روشن کردن.** دامنه و ایمیل خودتان را بگذارید:
+
+```
+:global trafx; $trafx ikev2 apply ike.example.com you@example.com
+```
+
+ابزار قبل از هر تغییری دامنه، پورت‌ها و IPsec روتر را چک می‌کند. اگر مشکلی باشد، چیزی عوض نمی‌شود و دلیلش را
+می‌نویسد.
+
+**بررسی.** چند دقیقه بعد این را بزنید:
+
+```
+/log print where message~"IKEv2|certificate"
+```
+
+باید `certificate ok: ike.example.com` و `IKEv2 ready` را ببینید. در `$trafx list` هم خط
+`IKEv2: ike.example.com (UDP 500, 4500)` می‌آید. حالا [دستگاه را وصل کنید](#ikev2-clients).
+
+**خروج از یک تونل.** کاربرهای IKEv2 از اول همان خروجی ورودی بدون لوکیشن OpenConnect (یا SOCKS5) را می‌گیرند. برای
+عوض کردن، اسم جدول را بدهید؛ `none` یعنی مستقیم:
+
+```
+:global trafx; $trafx ikev2 exit to-uk
+```
+
+**سرعت.** سرعتی که پنل برای هر کاربر گذاشته خودش اعمال می‌شود و تغییرش در پنل همان لحظه، بدون قطع شدن کاربر،
+اثر می‌کند. خاموش کردن (روشن کردن با `on`):
+
+```
+:global trafx; $trafx ikev2 speed off
+```
+
+**لوکیشن.** منوی کشور و ساب‌دامین هر کشور فقط برای OpenConnect است؛ همه‌ی کاربرهای IKEv2 یک خروجی دارند.
+
 <a id="services"></a>
 
-### ۲-۹. انتخاب سرویس‌ها: تکی، دوتایی یا هر سه (نسخه‌ی 0.7.0 به بعد)
+### ۲-۱۰. انتخاب سرویس‌ها: تکی، دوتایی یا هر سه (نسخه‌ی 0.7.0 به بعد)
 
 [نصب](#mt-install) همیشه با SOCKS5 شروع می‌شود. بعد هر سرویسی را که می‌خواهید روشن و هر کدام را که نمی‌خواهید
 خاموش کنید. هر سرویس دامنه‌ی خودش را دارد و رکورد A آن باید به آی‌پی روتر باشد (Cloudflare: ابر خاکستری).
@@ -426,11 +514,7 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 - هر روشن و خاموش کردن برنامه را ری‌استارت می‌کند و کاربرهای سرویس‌های دیگر چند ثانیه قطع می‌شوند.
 - آخرین سرویس روشن را نمی‌شود خاموش کرد؛ برای حذف، `$trafx uninstall`.
 
-**IKEv2:** IKEv2/IPsec خود روتر و L2TP با IPsec باید خاموش باشند، چون همان پورت‌ها (UDP 500 و 4500) را
-می‌خواهند؛ اگر روشن باشند ابزار چیزی را تغییر نمی‌دهد و دلیلش را می‌نویسد. خروجی کاربرها با
-`$trafx ikev2 exit to-uk` عوض می‌شود. سرعتی که پنل برای هر کاربر گذاشته
-خودش اعمال می‌شود و تغییرش در پنل همان لحظه، بدون قطع شدن کاربر، اثر می‌کند (خاموش کردن:
-`$trafx ikev2 speed off`). چند لوکیشن برای IKEv2 هنوز وجود ندارد.
+<a id="certs"></a>
 
 **گواهی‌ها:** در نصب جدید **هر دامنه گواهی جدای خودش** را از Let's Encrypt می‌گیرد: دامنه‌ها کنار هم دیده
 نمی‌شوند و خراب شدن DNS یکی، تمدید بقیه را متوقف نمی‌کند. نصبی که از قبل یک گواهی برای همه‌ی دامنه‌ها دارد همان را
@@ -445,7 +529,7 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 
 <a id="mt-more"></a>
 
-### ۲-۱۰. کارهای دیگر
+### ۲-۱۱. کارهای دیگر
 
 | کار | دستور |
 |---|---|
@@ -465,16 +549,14 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | برداشتن محدودیت سرعت IKEv2 (پیش‌فرض روشن است؛ برگشت با `on`) | `:global trafx; $trafx ikev2 speed off` |
 | سایت‌های ایرانی مستقیم بروند، نه از تونل لوکیشن (لیست آدرس IR باید روی روتر باشد) | `:global trafx; $trafx direct IR` |
 | برداشتن این قانون (همه‌ی ترافیک لوکیشن از تونل) | `:global trafx; $trafx direct none` |
-| آپدیت برنامه به آخرین نسخه (تنظیمات می‌ماند) | `:global trafx; $trafx update` |
-| آپدیت خود ابزار | دو خط اول [۲-۳](#mt-tool) را دوباره بزنید |
-| لیست چیزهایی که حذف می‌شود (چیزی تغییر نمی‌کند) | `:global trafx; $trafx uninstall` |
-| حذف کامل | `:global trafx; $trafx uninstall apply` |
+| کاربرهای IKEv2 از یک تونل | `:global trafx; $trafx ikev2 exit to-uk` |
+| آپدیت، برگشت به نسخه‌ی قبلی و حذف | [۲-۱۲](#mt-update) |
 | همه‌ی دستورها | `:global trafx; $trafx help` |
 
 - **محدودیت سرعت OpenConnect** (نسخه‌ی 0.6.0 به بعد، پیش‌فرض خاموش): بعد از `$trafx oc speed on` هر کاربر
   همان سرعتی را می‌گیرد که پنل برایش تعریف کرده، و مصرف منصفانه هم کار می‌کند. وقتی پنل سرعت یک کاربر را
   عوض کند (مثلاً بعد از رسیدن به سقف مصرف منصفانه)، آن کاربر **یک بار قطع می‌شود** و با اتصال دوباره سرعت جدید
-  را می‌گیرد؛ مثل همان کاری که پنل برای IKEv2 می‌کند. بقیه‌ی کاربرها قطع نمی‌شوند.
+  را می‌گیرد. بقیه‌ی کاربرها قطع نمی‌شوند. (SOCKS5 و IKEv2 بدون قطع شدن سرعت جدید را می‌گیرند.)
 - **سایت‌های ایرانی مستقیم** (`$trafx direct IR`): مقصدهایی که در لیست آدرس `IR` روتر هستند از اینترنت خود روتر
   می‌روند و بقیه از تونل لوکیشن. روی همه‌ی خروجی‌ها اعمال می‌شود (لوکیشن‌ها، SOCKS5 و ورودی بدون لوکیشن)،
   همان لحظه و بدون قطع شدن کاربرها، و لوکیشن‌هایی که بعداً اضافه کنید هم آن را می‌گیرند.
@@ -485,7 +567,55 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 - `$trafx list` اگر مشکلی ببیند، `WARNING` می‌دهد و دستور رفع آن را هم می‌نویسد.
 - ابزار فقط چیزهایی را تغییر می‌دهد که خودش ساخته است (توضیح `trafx-socks`). تونل‌ها، جدول‌ها و قانون‌های
   دیگر شما دست نمی‌خورند.
-- حذف کامل، پوشه‌ی گواهی (`trafx-socks-data`) را نگه می‌دارد تا نصب دوباره گواهی جدید نخواهد.
+
+<a id="mt-update"></a>
+
+### ۲-۱۲. آپدیت، برگشت به نسخه‌ی قبلی و حذف
+
+**آپدیت.** اول خود ابزار و بعد برنامه. تنظیمات، لوکیشن‌ها و گواهی می‌مانند، ولی همه‌ی کاربرهای وصل قطع می‌شوند؛
+ساعت خلوت انجام دهید:
+
+```
+/tool fetch url="https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik/trafx.rsc" dst-path=trafx.rsc
+```
+
+```
+/import file-name=trafx.rsc
+```
+
+```
+:global trafx; $trafx update
+```
+
+```
+:global trafx; $trafx list
+```
+
+**برگشت به یک نسخه‌ی مشخص.** اسم کامل ایمیج را بدهید. نسخه‌ی قبل از 0.7.0 سرویس IKEv2 و گواهی جدا ندارد؛ اگر
+آن‌ها را روشن کرده‌اید، قبل از برگشت `$trafx ikev2 off` و `$trafx cert shared` را بزنید:
+
+```
+:global trafx; $trafx update ghcr.io/trafxcloud/trafx-access-server:0.6.1-ocserv
+```
+
+اگر فقط SOCKS5 دارید، همان تگ بدون `-ocserv` است (`0.6.1`).
+
+**حذف.** اولی فقط لیست می‌کند و دومی حذف:
+
+```
+:global trafx; $trafx uninstall
+```
+
+```
+:global trafx; $trafx uninstall apply
+```
+
+حذف کامل، پوشه‌ی گواهی (`trafx-socks-data`) را نگه می‌دارد تا نصب دوباره گواهی جدید نخواهد. اگر دیگر ابزار را هم
+نمی‌خواهید، بارگذاری خودکارش را بردارید:
+
+```
+/system scheduler remove [find where name=trafx-load]
+```
 
 <a id="mt-old"></a>
 
@@ -510,11 +640,15 @@ VPN کامل برای گوشی و کامپیوتر، با همان کاربره�
 | `tsPublicIP` | اگر آی‌پی عمومی خودکار درست تشخیص داده نشد |
 | `tsDisk` | دیسکی که ایمیج روی آن ذخیره شود |
 | `tsHttp` و `tsHttps` | HTTP و HTTPS پراکسی (`"yes"`) |
+| `tsSocks` | `"no"` = بدون SOCKS5 / HTTP / HTTPS، مثلاً فقط OpenConnect |
 | `tsOcserv`، `tsOcHost`، `tsOcEmail`، `tsOcPort`، `tsOcPool` | OpenConnect |
 | `tsOcLocations` | لوکیشن‌ها به شکل `"to-uk=UK;to-de=Germany"` |
 | `tsOcDefaultName` | اسم ورودی بدون لوکیشن (`"none"` = بدون آن) |
 | `tsOcProfile` | `"no"` = لوکیشن‌ها به لیست اپ اضافه نشوند |
 | `tsOcMode` | `"host"` = حالت host |
+| `tsOcSpeed` | `"yes"` = محدودیت سرعت پنل برای OpenConnect |
+
+IKEv2 متغیر ندارد؛ بعد از نصب با ابزار روشن می‌شود ([۲-۹](#ikev2)).
 
 آپدیت و حذف:
 
@@ -573,6 +707,8 @@ OCSERV_ENABLED=0
 IKEV2_ENABLED=0
 ```
 
+در فایل نمونه SOCKS5 و OpenConnect روشن‌اند. اگر OpenConnect نمی‌خواهید، حتماً `OCSERV_ENABLED=0` بگذارید.
+
 **با OpenConnect:** این دو خط را با دامنه و ایمیل خودتان پر کنید:
 
 ```ini
@@ -586,6 +722,13 @@ ACME_EMAIL=you@example.com
 IKEV2_ENABLED=1
 IKEV2_HOST=ike.example.com
 ACME_EMAIL=you@example.com
+```
+
+برنامه‌ی IPsec دیگری (strongSwan، Libreswan یا L2TP/IPsec) نباید روی همین سرور روشن باشد، چون پورت‌های UDP 500 و
+4500 را می‌گیرد. این دستور نباید چیزی نشان بدهد:
+
+```bash
+ss -ulnp | grep -E ':(500|4500) '
 ```
 
 سرعت پنل برای هر کاربر IKEv2 خودش اعمال می‌شود و تغییرش همان لحظه اثر می‌کند. اگر به محدودیت نیاز ندارید و سرور
@@ -615,8 +758,18 @@ docker compose up -d
 docker compose logs -f
 ```
 
-در لاگ باید `accounting-on acknowledged by panel` و `trafx-socks started` (و با OpenConnect `ocserv started`)
-ببینید. برای خروج از لاگ `Ctrl+C` (سرور روشن می‌ماند).
+در لاگ این‌ها را باید ببینید:
+
+| خط لاگ | معنی |
+|---|---|
+| `accounting-on acknowledged by panel` | پنل سرور را شناخته است |
+| `trafx-socks started` | برنامه بالا آمده است |
+| `ocserv started` | OpenConnect روشن است |
+| `IKEv2 ready` | IKEv2 روشن است |
+| `certificate ok: ...` | گواهی دامنه گرفته شده است (چند دقیقه طول می‌کشد) |
+
+برای خروج از لاگ `Ctrl+C` (سرور روشن می‌ماند). بعد از هر تغییر در `.env` دوباره `docker compose up -d` بزنید؛
+کاربرهای وصل قطع می‌شوند.
 
 **۵. فایروال:** اگر فایروال دارید (مثلاً `ufw`) این پورت‌ها را باز کنید:
 
@@ -635,10 +788,28 @@ ufw allow from 203.0.113.10 to any port 3799 proto udp
 - پورت 80: فقط برای گرفتن گواهی
 - پورت 3799: فقط از آی‌پی پنل، برای قطع کاربر و تغییر سرعت
 
-**آپدیت:**
+فقط پورت سرویس‌هایی را که روشن کرده‌اید باز کنید. اگر شرکت سرور فایروال جدا دارد (Security Group)، آنجا هم همین
+پورت‌ها را باز کنید.
+
+**آپدیت** (تنظیمات و گواهی می‌مانند، کاربرهای وصل قطع می‌شوند):
 
 ```bash
 cd /opt/trafx && docker compose pull && docker compose up -d
+```
+
+**برگشت به یک نسخه‌ی مشخص:** این خط را به `.env` اضافه کنید و `docker compose up -d` بزنید. برای برگشت به آخرین
+نسخه، خط را پاک کنید:
+
+```ini
+TRAFX_IMAGE=ghcr.io/trafxcloud/trafx-access-server:0.7.0-ocserv
+```
+
+**بکاپ:** فایل `.env` و پوشه‌ی `data` (گواهی‌ها) در `/opt/trafx` کافی است. هر دو محرمانه‌اند.
+
+**خاموش کردن و حذف:** پوشه‌ی `/opt/trafx` می‌ماند؛ اگر لازم ندارید خودتان پاکش کنید:
+
+```bash
+cd /opt/trafx && docker compose down
 ```
 
 **لوکیشن جدا برای OpenConnect:** در فایل `.env` خط OCSERV_LOCATIONS را پر کنید. فیلد چهارم هر لوکیشن اسم
@@ -692,7 +863,7 @@ curl -x socks5h://ali:1234abcd@198.51.100.20:1080 https://ifconfig.me
 
 ### ویندوز، مک، اندروید و آیفون (HTTP پراکسی)
 
-نیاز به `tsHttp "yes"` یا `HTTP_ENABLED=1` دارد. در تنظیمات پراکسی دستگاه (Wi-Fi → Proxy → Manual) سرور
+اول HTTP پراکسی را روشن کنید: روی میکروتیک `$trafx http on`، روی لینوکس `HTTP_ENABLED=1`. در تنظیمات پراکسی دستگاه (Wi-Fi → Proxy → Manual) سرور
 `198.51.100.20` و پورت `1080` را بدهید؛ نام کاربری و رمز را دستگاه یا مرورگر می‌پرسد.
 
 برای برنامه‌هایی که خودشان پراکسی می‌گیرند، نشانی کامل این است:
@@ -740,6 +911,30 @@ oc.example.com:4443
 
 همیشه نام دامنه را بنویسید، نه آی‌پی. پنل باید EAP-MSCHAPv2 را بپذیرد.
 
+- **آیفون:** Settings → General → VPN & Device Management → VPN → Add VPN Configuration. در User Authentication گزینه‌ی
+  Username را انتخاب کنید.
+- **اندروید:** Settings → Network & internet → VPN → علامت `+`. اسم منوها در هر گوشی کمی فرق دارد.
+- **ویندوز:** Settings → Network & internet → VPN → Add VPN. یا در PowerShell:
+
+  ```powershell
+  Add-VpnConnection -Name "TrafX" -ServerAddress ike.example.com -TunnelType Ikev2 -AuthenticationMethod Eap -EncryptionLevel Required -RememberCredential
+  ```
+
+<a id="final"></a>
+
+## چک‌لیست آخر
+
+قبل از دادن سرویس به مشتری این‌ها را یک بار ببینید:
+
+- [ ] در لاگ `accounting-on acknowledged by panel` آمده است.
+- [ ] کاربر تستی با هر سرویسی که روشن کرده‌اید وصل می‌شود و سایت باز می‌کند.
+- [ ] آی‌پی خروجی همان است که می‌خواهید (مثلاً در `ifconfig.me`).
+- [ ] در پنل، نشست آنلاین و مصرف کاربر دیده می‌شود.
+- [ ] «قطع کاربر» از پنل، کاربر را واقعاً قطع می‌کند.
+- [ ] کاربری که در پنل محدودیت سرعت دارد همان سرعت را می‌گیرد (OpenConnect: محدودیت باید روشن شده باشد).
+- [ ] برای هر دامنه `certificate ok` در لاگ آمده است.
+- [ ] روی میکروتیک، بعد از یک ری‌استارت روتر، `$trafx list` هنوز کار می‌کند.
+
 <a id="compat"></a>
 
 ## سازگاری با پنل‌ها
@@ -750,6 +945,7 @@ TrafX Access Server برای پنل شما یک **NAS (کلاینت RADIUS) مع
 | کار | استاندارد | توضیح |
 |---|---|---|
 | ورود کاربر | RFC 2865، PAP | پورت 1812 UDP |
+| ورود با IKEv2 | RFC 3579، EAP-MSCHAPv2 | فقط برای IKEv2؛ پنل باید رمز را طوری نگه دارد که MSCHAPv2 ممکن باشد (متن ساده یا NT hash) |
 | ثبت مصرف (Start / Interim / Stop، Accounting-On/Off) | RFC 2866 | پورت 1813 UDP |
 | قطع کاربر و تغییر سرعت (Disconnect / CoA) | RFC 5176 | پورت 3799 UDP، فقط از آی‌پی پنل، با Message-Authenticator |
 | محدودیت سرعت | `Mikrotik-Rate-Limit` (VSA میکروتیک) | همان صفتی که پنل‌ها برای میکروتیک می‌فرستند، مثلاً `10M/20M`. برای OpenConnect باید روشن شود: `$trafx oc speed on` (لینوکس: `OCSERV_SPEED_LIMIT=1`)؛ برای SOCKS5 و IKEv2 از اول روشن است |
@@ -779,6 +975,12 @@ TrafX Access Server برای پنل شما یک **NAS (کلاینت RADIUS) مع
 | کاربر OpenConnect محدودیت سرعت ندارد | `$trafx oc speed on` زده نشده (در `$trafx list` خط `speed limit`)، برنامه قدیمی‌تر از 0.6.0 است (`$trafx update`)، یا پنل برای آن کاربر سرعتی نمی‌فرستد. با هر ورود در لاگ خط `speed limit ... user=...` می‌آید. |
 | `/log print where message~"trafx"` چیزی نشان نمی‌دهد | لاگ کانتینر خاموش است: `/container set [find name=trafx-socks] logging=yes` و بعد `$trafx update`. نسخه در خط `trafx-socks started version=...` است. |
 | سایت‌های ایرانی هنوز از تونل می‌روند | `$trafx direct IR` زده نشده یا لیست `IR` خالی است (`$trafx list` خط `direct`). |
+| `the router's own IPsec / IKEv2 is in use` یا `L2TP server uses IPsec` | IPsec خود روتر روشن است و همان پورت‌ها را می‌خواهد ([۲-۹](#ikev2)). |
+| IKEv2 وصل نمی‌شود و در لاگ هیچ `is initiating an IKE_SA` نمی‌آید | بسته به سرور نمی‌رسد: پورت UDP 500 یا 4500 بسته است، یا دامنه به آی‌پی دیگری اشاره می‌کند. |
+| IKEv2 به سرور می‌رسد ولی وصل نمی‌شود | گواهی هنوز نیامده (`certificate ok` در لاگ)، به جای دامنه آی‌پی نوشته شده، Remote ID با دامنه یکی نیست، یا پنل EAP-MSCHAPv2 را نمی‌پذیرد. |
+| کاربر IKEv2 محدودیت سرعت ندارد | در لاگ خط `speed limit` با `svc=ikev2` را ببینید: اگر `up_bps=0` است، پنل سرعتی نفرستاده. اگر `IKEv2 speed limit NOT working` آمده، لاگ را برای ما بفرستید. |
+| کاربر از بیرون اصلاً به روتر وصل نمی‌شود | فایروال روتر ترافیک عبوری را می‌بندد ([فایروال](#mt-firewall)). |
+| کاربر وصل است ولی به جای تونل از اینترنت خود روتر بیرون می‌رود | قانون `fasttrack` روتر ممکن است بسته‌ها را از کنار مسیر تونل رد کند. برای امتحان خاموشش کنید: `/ip firewall filter disable [find where action=fasttrack-connection]` (بار پردازنده کمی بیشتر می‌شود). |
 | تلگرام وصل است ولی تماس برقرار نمی‌شود | از SOCKS5 استفاده کنید (نه HTTP) و پورت 1080 **UDP** هم باز باشد. |
 
 اگر حل نشد، خروجی لاگ را در [تلگرام](https://t.me/trafxcloud) بفرستید. **قبل از فرستادن هر خروجی، secret پنل را
@@ -813,7 +1015,7 @@ amd64، arm64 و arm/v7. تگ نسخه‌دار هم هست (مثلاً `0.7.0` 
 ## شرایط استفاده
 
 استفاده رایگان است، بدون هیچ تضمینی («as is»). سورس برنامه عمومی نیست؛ این مخزن فقط اسکریپت‌های نصب و
-راهنماست. بخش OpenConnect بر پایه‌ی ocserv (GPLv2، بدون تغییر) است.
+راهنماست. بخش OpenConnect بر پایه‌ی ocserv و بخش IKEv2 بر پایه‌ی strongSwan است (هر دو GPLv2، بدون تغییر).
 
 پشتیبانی و پنل TrafX Radius: [trafx.cloud](https://trafx.cloud) · [t.me/trafxcloud](https://t.me/trafxcloud)
 
@@ -851,7 +1053,7 @@ proxy / VPN access server that authenticates against **any RADIUS panel**. Users
 username and password; login, accounting, rate limits, session time and disconnects all come from the panel.
 
 **Works with any RADIUS server, not only TrafX Radius.** It is a plain NAS (RADIUS client) using standard
-RADIUS only: PAP authentication (RFC 2865, UDP 1812), accounting Start / Interim / Stop and Accounting-On/Off
+RADIUS only: PAP authentication (RFC 2865, UDP 1812; EAP-MSCHAPv2 for IKEv2), accounting Start / Interim / Stop and Accounting-On/Off
 (RFC 2866, UDP 1813), Disconnect and CoA (RFC 5176, UDP 3799, from the panel's IP only, with
 Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attribute panels send to MikroTik),
 `Session-Timeout` and `Acct-Interim-Interval`.
@@ -859,6 +1061,8 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
 - **SOCKS5** (TCP + UDP, incl. Telegram calls), **HTTP** and **HTTPS** proxy on one port (1080),
   and optional **OpenConnect / AnyConnect** (ocserv) on 443 with Let's Encrypt and several exit locations on
   one host name.
+- Optional **IKEv2** (strongSwan) on UDP 500 + 4500 for the built-in VPN of iOS, macOS, Android 11+ and Windows.
+- SOCKS5, OpenConnect and IKEv2 run alone or together, each with its own host name and certificate.
 - One session per user and client address; exact byte counts, live rate-limit changes by CoA,
   Session-Timeout, panel Disconnect.
 - Runs as a container on **MikroTik RouterOS 7** (x86_64, arm64, arm) or on **Linux with Docker**.
@@ -878,6 +1082,7 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
    :global trafx; $trafx install apply 203.0.113.10 LONG_RANDOM_SECRET
    :global trafx; $trafx oc apply oc.example.com you@example.com
    :global trafx; $trafx location add to-de Germany de.example.com
+   :global trafx; $trafx ikev2 apply ike.example.com you@example.com
    :global trafx; $trafx list
    ```
 
@@ -890,6 +1095,14 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
    location tunnels (`$trafx direct none` to undo).
    `$trafx socks exit <table|none>` moves only SOCKS5 / HTTP / HTTPS; `$trafx oc exit <table|none|socks>` gives the
    entry without a location its own exit (kept after a re-install). `$trafx socks port <port>` changes the proxy port.
+   `$trafx ikev2 apply <host> <email>` turns on IKEv2 (image 0.7.0+); the router's own IPsec / IKEv2 and L2TP with
+   IPsec must be off, and TCP 80 free for the certificate. Users get the panel's speed, and a change works at once
+   (`$trafx ikev2 speed on|off`); `$trafx ikev2 exit <table|none>` sets where they go out.
+   Services you do not want: `$trafx socks off`, `$trafx oc off`, `$trafx ikev2 off` (settings are kept).
+   `$trafx cert separate|shared`: a certificate per host name (new installs) or one with all names.
+   The tool does not touch your firewall filter: with a drop-all rule in the forward chain, accept
+   `connection-nat-state=dstnat` and `in-interface=br-trafx-socks` before it.
+   **Update:** fetch and import `trafx.rsc` again, then `$trafx update`; all users are disconnected once.
    `$trafx help` lists every command (exit, http/https, update, uninstall).
 3. **Linux:**
 
@@ -898,15 +1111,19 @@ Message-Authenticator), the `Mikrotik-Rate-Limit` VSA for speed (the same attrib
    curl -fsSLO https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/linux/docker-compose.yml
    curl -fsSL -o .env https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/linux/env.example
    nano .env    # RADIUS_SERVER, RADIUS_SECRET, NAS_IP; OCSERV_ENABLED=0 for proxy only
+                # IKEv2: IKEV2_ENABLED=1, IKEV2_HOST, ACME_EMAIL
    sysctl -w net.ipv4.ip_forward=1 && echo net.ipv4.ip_forward=1 > /etc/sysctl.d/90-trafx.conf
    docker compose up -d && docker compose logs -f
    ```
 
-   Open 1080 TCP/UDP, 443 TCP/UDP, 80 TCP (certificate), and 3799 UDP from the panel only.
+   Open 1080 TCP/UDP, 443 TCP/UDP, 500 + 4500 UDP (IKEv2), 80 TCP (certificate), and 3799 UDP from the panel only.
+   Update: `docker compose pull && docker compose up -d`. A fixed version: `TRAFX_IMAGE=...` in `.env`.
 4. **Test:** `curl -x socks5h://USER:PASS@SERVER_IP:1080 https://ifconfig.me`, then look for the online
    session in the panel. Logs should show `accounting-on acknowledged by panel` and `trafx-socks started`.
+5. **IKEv2 devices:** type IKEv2 (Android: IKEv2/IPSec MSCHAPv2, IPSec identifier = user name); server and remote ID
+   are the host name, never the IP; panel user name and password.
 
-Images: `ghcr.io/trafxcloud/trafx-access-server:latest` (proxy only) and `:ocserv` (with OpenConnect),
+Images: `ghcr.io/trafxcloud/trafx-access-server:latest` (proxy only) and `:ocserv` (with OpenConnect and IKEv2),
 amd64 / arm64 / arm/v7.
 
 Free to use, provided as is, no warranty. The source code is not public; this repository holds the install
