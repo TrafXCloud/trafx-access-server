@@ -15,7 +15,7 @@
 :local root [/container get [find where name=$ctName] root-dir]
 # With ocserv, IKEv2 or the HTTPS proxy: the image that has them, and the /data mount.
 :local oc ([:len [/container envs find where list="ENV_TRAFX_SOCKS" and key~"^(OCSERV|IKEV2|HTTPS)_ENABLED\$" and value="1"]] > 0)
-:if ($oc) do={ :set image "ghcr.io/trafxcloud/trafx-access-server:0.7.0-rc.3-ocserv" }
+:if ($oc) do={ :set image "ghcr.io/trafxcloud/trafx-access-server:ocserv" }
 :if ([:typeof $tsImage] = "str" and [:len $tsImage] > 0) do={ :set image $tsImage }
 /system script environment remove [find where name="tsImage"]
 :put ("trafx-socks: image " . $image)

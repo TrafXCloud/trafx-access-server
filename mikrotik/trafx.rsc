@@ -22,7 +22,7 @@
   :local envList "ENV_TRAFX_SOCKS"
   :local inIP "172.31.250.2"
   :local outIP "172.31.250.3"
-  :local repo "https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/ikev2-test/mikrotik"
+  :local repo "https://raw.githubusercontent.com/TrafXCloud/trafx-access-server/main/mikrotik"
   :local maxLoc 10
 
   # args typed in the console arrive as num/ip types; keep everything as strings
