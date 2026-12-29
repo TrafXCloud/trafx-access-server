@@ -17,6 +17,7 @@
   :local ctName "trafx-socks"
   :local mark "trafx-socks"
   :local ocMark "trafx-socks ocserv"
+  :local ikMark "trafx-socks ikev2"
   :local envList "ENV_TRAFX_SOCKS"
   :local inIP "172.31.250.2"
   :local outIP "172.31.250.3"
@@ -123,6 +124,9 @@
     :put "                                          host: no menu, each location only by its own host name)"
     :put "\$trafx oc speed on|off                    (on: each user gets the panel's speed, fair use too; when the panel"
     :put "                                          changes a user's speed, that user is disconnected once)"
+    :put "\$trafx ikev2 apply <host>                 (IKEv2 for the phone's / Windows' own VPN; needs OpenConnect on, and the"
+    :put "                                          router's own IKEv2 / IPsec and L2TP-with-IPsec off)"
+    :put "\$trafx ikev2 exit <table|none>            (where IKEv2 users go out)    \$trafx ikev2 off"
     :put "\$trafx location add <exit> <name> [host]  (exit = routing table or tunnel interface; host e.g. de-oc.example.com)"
     :put "\$trafx location del <id>"
     :put "\$trafx location host <id> <host|none>    (users who connect to the host get this location directly)"
@@ -160,6 +164,8 @@
   :local pubIP [$envGet "NAS_IP"]
   :local ocPool [$envGet "OCSERV_POOL"]
   :if ([:len $ocPool] = 0) do={ :set ocPool "10.20.0.0/16" }
+  :local ik ([$envGet "IKEV2_ENABLED"] = "1")
+  :local ikPool [$envGet "IKEV2_POOL"]
   :local ocHost [$envGet "OCSERV_HOST"]
   :local acmeMail [$envGet "ACME_EMAIL"]
   :local hostMode ([$envGet "OCSERV_LOCATION_MODE"] = "host")
@@ -386,6 +392,11 @@
       :local isLoc false
       :foreach q in=$lPool do={ :if ($q = $p) do={ :set isLoc true } }
       :if (!$isLoc) do={ :put ("  host " . $h . " -> pool " . $p . " (not a location: users get the Group menu)") }
+    }
+    :if ($ik) do={
+      :local ikx [$locTable $ikPool]
+      :if ([:len $ikx] = 0) do={ :set ikx "direct" }
+      :put ("IKEv2: " . [$envGet "IKEV2_HOST"] . " (UDP 500, 4500), pool " . $ikPool . ", exit " . $ikx)
     }
     :if ($nLoc < $maxLoc) do={ :put "add a location: \$trafx location add <exit> <name> [host]" }
     :return ""
@@ -734,6 +745,87 @@
     :set tsOcMode $a5
     [$runFile ($repo . "/install.rsc") "trafx-socks-install.rsc"]
     :put "next: \$trafx location add <exit> <name> [host]"
+    :return ""
+  }
+
+  # ---- ikev2 (rules as install.rsc, which keeps these settings) ----
+  :if ($cmd = "ikev2") do={
+    :if (!$installed) do={ :error "install first: \$trafx install apply <panel-ip> <secret>" }
+    :if ($sub = "off") do={
+      :if (!$ik) do={ :put "IKEv2 is already off"; :return "" }
+      /ip firewall mangle remove [find where comment=$ikMark]
+      /ip firewall nat remove [find where comment=$ikMark]
+      /ip route remove [find where comment=$ikMark]
+      # the host name stays: without it the certificate would be asked for again
+      [$envSet "IKEV2_ENABLED" ""]
+      :put "IKEv2 off"
+      [$restart]
+      :return ""
+    }
+    :if ($sub = "exit") do={
+      :if (!$ik) do={ :error "IKEv2 is off: \$trafx ikev2 apply <host>" }
+      :if ([:len $a3] = 0) do={ :error "usage: \$trafx ikev2 exit <table|none>   (/routing table print)" }
+      :local vt $a3
+      :if ($vt = "none" || $vt = "direct") do={ :set vt "" }
+      :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt]] = 0) do={ :error ("routing table " . $vt . " not found (/routing table print)") }
+      :local vx $vt
+      :if ([:len $vx] = 0) do={ :set vx "direct" }
+      [$envSet "TRAFX_IKEV2_EXIT" $vx]
+      [$setExit $ikPool $vt $ikMark]
+      [$applyDirect [$envGet "TRAFX_DIRECT"]]
+      :put ("exit of IKEv2 (pool " . $ikPool . "): " . $vx . "; kept after a re-install")
+      :return ""
+    }
+    :if ($sub != "apply") do={ :error "usage: \$trafx ikev2 apply <host> | exit <table|none> | off" }
+    :local vh $a3
+    :if ([:len $vh] = 0) do={ :set vh [$envGet "IKEV2_HOST"] }
+    :if ([:len $vh] = 0) do={ :error "usage: \$trafx ikev2 apply <host>   (e.g. ike.example.com, an A record to this router; may be the OpenConnect host too)" }
+    :if (!$oc || [:len $acmeMail] = 0) do={ :error "IKEv2 needs the image and the Let's Encrypt certificate of OpenConnect: \$trafx oc apply <host> <email> first" }
+    # UDP 500 / 4500 can serve one IPsec only: the router's own or this one
+    :local l2 "no"
+    :do { :if ([/interface l2tp-server server get enabled]) do={ :set l2 [:tostr [/interface l2tp-server server get use-ipsec]] } } on-error={}
+    :if ($l2 != "no" && $l2 != "false") do={ :error "the router's L2TP server uses IPsec (/interface l2tp-server server print); both cannot run. Nothing was changed" }
+    :if ([:len [/ip ipsec peer find where !disabled]] > 0) do={ :error "the router's own IPsec / IKEv2 is in use (/ip ipsec peer print); both cannot run. Nothing was changed" }
+    :foreach r in=[/ip firewall nat find where chain=dstnat and !disabled and dst-port~"(^|,)(500|4500)(,|\$)" and !(comment~"^trafx-socks")] do={ :error "UDP 500 / 4500 is already forwarded by another NAT rule (/ip firewall nat print where chain=dstnat). Nothing was changed" }
+    :local hc [$checkHost $vh $pubIP]
+    :if ([:len $hc] > 0) do={ :error ($hc . "; nothing was changed") }
+    :if ([:len $ikPool] = 0) do={
+      :for o from=40 to=59 do={
+        :local cand ("10." . $o . ".0.0/16")
+        :if ([:len $ikPool] = 0 && $cand != $ocPool) do={
+          :if ([:len [/ip route find where dst-address in $cand]] = 0 && [:len [/ip firewall mangle find where src-address=$cand]] = 0 && [:len [/ip firewall nat find where src-address=$cand]] = 0) do={ :set ikPool $cand }
+        }
+      }
+      :if ([:len $ikPool] = 0) do={ :error "no free pool in 10.40-10.59.0.0/16" }
+    }
+    # exit: what it had, else as the entry without a location
+    :local vx [$envGet "TRAFX_IKEV2_EXIT"]
+    :if ([:len $vx] = 0) do={ :set vx [$locTable $ocPool] }
+    :if ([:len $vx] = 0) do={ :set vx "direct" }
+    :local vt $vx
+    :if ($vt = "direct") do={ :set vt "" }
+    :if ([:len $vt] > 0 && [:len [/routing table find where name=$vt]] = 0) do={ :error ("routing table " . $vt . " (exit of IKEv2) not found; nothing was changed") }
+    /ip firewall mangle remove [find where comment=$ikMark]
+    /ip firewall nat remove [find where comment=$ikMark]
+    /ip route remove [find where comment=$ikMark]
+    /ip route add dst-address=$ikPool gateway=$inIP comment=$ikMark
+    /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$pubIP dst-port=500 to-addresses=$inIP to-ports=500 comment=$ikMark
+    /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$pubIP dst-port=4500 to-addresses=$inIP to-ports=4500 comment=$ikMark
+    /ip firewall nat add chain=srcnat action=masquerade src-address=$ikPool comment=$ikMark
+    [$setExit $ikPool $vt $ikMark]
+    /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$ikPool comment=$ikMark
+    /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 dst-address=$ikPool comment=$ikMark
+    [$applyDirect [$envGet "TRAFX_DIRECT"]]
+    [$envSet "IKEV2_ENABLED" "1"]
+    [$envSet "IKEV2_HOST" $vh]
+    [$envSet "IKEV2_POOL" $ikPool]
+    [$envSet "IKEV2_NAT" "0"]
+    # strongSwan encrypts itself: with the IPsec of RouterOS's kernel users connect but get no traffic
+    [$envSet "IKEV2_IPSEC" "user"]
+    [$envSet "TRAFX_IKEV2_EXIT" $vx]
+    :put ("IKEv2: server and remote ID " . $vh . ", panel user name and password; pool " . $ikPool . ", exit " . $vx)
+    :put "needs image 0.7.0 or newer; if the program was installed before that: \$trafx update"
+    [$restart]
     :return ""
   }
 

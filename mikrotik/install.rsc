@@ -77,6 +77,7 @@
 :local ocImage "ghcr.io/trafxcloud/trafx-access-server:ocserv"
 :local mountList "MOUNT_TRAFX_SOCKS"
 :local ocMark "trafx-socks ocserv"
+:local ikMark "trafx-socks ikev2"
 
 # Re-install: panel and secret not given are taken from the
 # existing settings, so they need not be typed again.
@@ -157,6 +158,15 @@
   :set ocTunnel $ocExit
 }
 :if ([:typeof $tsOcPool] = "str" and [:len $tsOcPool] > 0) do={ :set ocPool $tsOcPool }
+# IKEv2 (turned on and off by "trafx ikev2", kept).
+:local ikPool ""
+:local ikTunnel ""
+:if ($oc and [:len [/container envs find where list=$envList and key="IKEV2_ENABLED" and value="1"]] > 0) do={
+  :foreach e in=[/container envs find where list=$envList and key="IKEV2_POOL"] do={ :set ikPool [/container envs get $e value] }
+  :foreach e in=[/container envs find where list=$envList and key="TRAFX_IKEV2_EXIT"] do={ :set ikTunnel [/container envs get $e value] }
+  :if ($ikTunnel = "direct") do={ :set ikTunnel "" }
+  :if ([:len $ikTunnel] > 0 and [:len [/routing table find where name=$ikTunnel]] = 0) do={ :error ("routing table " . $ikTunnel . " (exit of IKEv2) not found; \$trafx ikev2 exit <table|none>") }
+}
 :local ocHost ""
 :if ([:typeof $tsOcHost] = "str") do={ :set ocHost $tsOcHost }
 :local ocEmail ""
@@ -433,6 +443,19 @@
   } }
 }
 
+# IKEv2: like ocserv, with UDP 500 and 4500 (as "trafx ikev2 apply").
+:if ([:len $ikPool] > 0) do={
+  /ip route add dst-address=$ikPool gateway=$inIP comment=$ikMark
+  /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=500 to-addresses=$inIP to-ports=500 comment=$ikMark
+  /ip firewall nat add chain=dstnat action=dst-nat protocol=udp dst-address=$publicIP dst-port=4500 to-addresses=$inIP to-ports=4500 comment=$ikMark
+  /ip firewall nat add chain=srcnat action=masquerade src-address=$ikPool comment=$ikMark
+  :if ([:len $ikTunnel] > 0) do={
+    /ip firewall mangle add chain=prerouting action=mark-routing new-routing-mark=$ikTunnel passthrough=no src-address=$ikPool dst-address-type=!local comment=$ikMark
+  }
+  /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 src-address=$ikPool comment=$ikMark
+  /ip firewall mangle add chain=forward action=change-mss new-mss=1280 passthrough=yes protocol=tcp tcp-flags=syn tcp-mss=1281-65535 dst-address=$ikPool comment=$ikMark
+}
+
 # The trafx tool's "direct" address list skips the tunnels.
 :if ([:len $direct] > 0) do={
   :foreach m in=[/ip firewall mangle find where action="mark-routing" and comment~"^trafx-socks"] do={
@@ -442,11 +465,11 @@
 
 # ---- settings for the program ----
 # Host names per location (OCSERV_VHOST_*, set by the trafx tool or by hand)
-# the location mode and the speed limit are kept, with ocserv; tsOcMode and
+# the location mode, the speed limit and IKEv2 are kept, with ocserv; tsOcMode and
 # tsOcSpeed change them.
 :local vhKeys [:toarray ""]
 :local vhVals [:toarray ""]
-:foreach e in=[/container envs find where list=$envList and key~"^OCSERV_(VHOST_|LOCATION_MODE|SPEED_LIMIT)"] do={
+:foreach e in=[/container envs find where list=$envList and key~"^(OCSERV_(VHOST_|LOCATION_MODE|SPEED_LIMIT)|IKEV2_|TRAFX_IKEV2_)"] do={
   :set vhKeys ($vhKeys, [/container envs get $e key])
   :set vhVals ($vhVals, [/container envs get $e value])
 }
